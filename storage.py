@@ -22,6 +22,9 @@ execute("CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, expires BIG
 execute("CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, code TEXT NOT NULL)")
 
 
+execute("CREATE TABLE IF NOT EXISTS registrations(key_hash TEXT PRIMARY KEY, role TEXT NOT NULL, data TEXT NOT NULL)")
+
+
 def save(trip):
     execute("INSERT INTO trips VALUES (?,?) ON CONFLICT(code) DO UPDATE SET data=excluded.data",
             (trip["code"], json.dumps(trip, ensure_ascii=False)))

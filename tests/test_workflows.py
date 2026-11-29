@@ -22,6 +22,8 @@ class Workflows(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.client.__exit__(None,None,None)
+        from storage import db
+        db.close()
         cls.env.stop()
         cls.temp.cleanup()
 
@@ -32,6 +34,22 @@ class Workflows(unittest.TestCase):
 
     def action(self,user,code,op,value,**extra):
         return self.client.post("/api/action",headers=user,json=dict(code=code,op=op,value=value,**extra))
+
+    def test_registration(self):
+        def register(role, name, invite=""):
+            response = self.client.post("/api/register", json=dict(role=role, name=name, key=invite))
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["key"]
+        agency = self.login("agency", register("agency", "A"))
+        self.assertEqual(self.client.get("/api/trips", headers=agency).json(), [])
+        trip = self.action(agency, None, "create", "Registration trip", start="2026-12-01",
+                           end="2026-12-02", guide="Guide").json()
+        guide_key = register("guide", "Guide", trip["guide_code"])
+        self.login("guide", guide_key)
+        tourist = self.login("tourist", register("tourist", "Traveler", trip["code"]))
+        self.assertEqual(self.action(tourist, trip["code"], "delay", "15").status_code, 403)
+        self.action(agency, trip["code"], "assign", "Replacement")
+        self.assertEqual(self.client.post("/api/session", json=dict(role="guide", key=guide_key)).status_code, 403)
 
     def test_trip_lifecycle(self):
         agency=self.login("agency","alpha")

@@ -32,7 +32,9 @@ def visible(t, u):
     data["member_count"] = len(t["members"])
     if u["role"] == "tourist":
         uid = u["id"]
-        data["pending_updates"]=[u["index"] for u in t.get("updates",[]) if uid in u["recipients"] and uid not in u["delivered"]]
+        language = t["people"][uid].get("language","en")
+        data["localized_updates"] = {u["index"]:u["translations"][language] for u in t.get("updates",[]) if language in u.get("translations",{}) and uid in u["recipients"]}
+        data["pending_updates"]=[u["index"] for u in t.get("updates",[]) if u.get("ready_after",0)<=time.time() and uid in u["recipients"] and uid not in u["delivered"]]
         data["my_help"] = t["help_requests"].get(uid)
         data["reminders"] = [dict(r, delivered=uid in r["delivered"]) for r in t["reminders"] if uid in r["recipients"]]
         for r in data["reminders"]:

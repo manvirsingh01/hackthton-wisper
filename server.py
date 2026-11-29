@@ -1,4 +1,5 @@
 import asyncio
+from functools import lru_cache
 import html
 import json
 import os
@@ -12,7 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket,
 from fastapi.staticfiles import StaticFiles
 from access import allowed, authenticate, identity, visible
 from push import deliver, subscription_valid
-from providers import router
+from providers import ollama_chat, AI_PROVIDER, nlu_available, ollama_translate, router
 from storage import digest, execute, get, issue, save, trips
 
 LANGS = {"en","hi","pa","ta","te","kn","mr","bn"}
@@ -122,7 +123,28 @@ app.include_router(router)
 
 @app.get("/api/config")
 async def config():
-    return {"demo":demo,"stt":bool(os.getenv("STT_API_KEY")),"tts":bool(os.getenv("TTS_API_KEY")),"nlu":bool(os.getenv("GEMINI_API_KEY")),"push":os.getenv("VAPID_PUBLIC_KEY","")}
+    return {"demo":demo,"stt":bool(os.getenv("STT_API_KEY")),"tts":bool(os.getenv("TTS_API_KEY")),"nlu":nlu_available(),"assistant":AI_PROVIDER=="ollama","push":os.getenv("VAPID_PUBLIC_KEY","")}
+
+
+@app.post("/api/register")
+async def register(body:dict, request:Request):
+    role = body.get("role")
+    name = body.get("name")
+    if role not in ("agency", "guide", "tourist") or not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
+        raise HTTPException(400, "Choose a role and enter a name of up to 80 characters")
+    access_key = "WSP-" + secrets.token_urlsafe(24)
+    if role == "agency":
+        agency = name.strip() + " · " + secrets.token_hex(8)
+        profile = dict(role=role, agency=agency, id=agency)
+    else:
+        invite = str(body.get("key", "")).strip()
+        if invite.startswith("WSP-"):
+            raise HTTPException(400, "Use your trip invitation code")
+        session = await login(body, request)
+        profile = authenticate(session["token"])
+        execute("DELETE FROM sessions WHERE token=?", (digest(session["token"]),))
+    execute("INSERT INTO registrations VALUES (?,?,?)", (digest(access_key), role, json.dumps(profile)))
+    return {"key": access_key}
 
 
 @app.post("/api/session")
@@ -133,6 +155,15 @@ async def login(body:dict, request:Request):
     if len(attempts)>=20: raise HTTPException(429,"Too many unsuccessful attempts. Try again in one minute.")
     role=body.get("role")
     key=str(body.get("key","")).strip()
+    if key.startswith("WSP-"):
+        row = execute("SELECT data FROM registrations WHERE key_hash=? AND role=?", (digest(key),role)).fetchone()
+        if row:
+            profile = json.loads(row[0])
+            if role != "agency":
+                trip = get(profile["code"])
+                if not trip or (role == "guide" and trip["guide_code"] != profile["credential"]) or (role == "tourist" and (trip["status"] == "Cancelled" or profile["id"] not in trip["people"])):
+                    raise HTTPException(403, "Trip access has ended")
+            return {"token": issue(profile)}
     for agency,password in agencies.items():
         if role=="agency" and secrets.compare_digest(key.encode(),password.encode()):
             return {"token":issue(dict(role=role,agency=agency,id=agency))}
@@ -244,7 +275,7 @@ def change(t,op,value,b,u):
     elif op=="conversation":
         t["conversations"][uid]={"languages":str(b.get("languages","")),"expires":int(time.time())+300 if value=="start" else 0}
     if op in {"approve","delay","announce"}:
-        t.setdefault("updates",[]).append(dict(index=len(t["alerts"]),text=t["alerts"][-1],recipients=list(t["people"]),delivered=[],at=int(time.time())))
+        t.setdefault("updates",[]).append(dict(ready_after=time.time()+65 if AI_PROVIDER=="ollama" else 0,index=len(t["alerts"]),text=t["alerts"][-1],recipients=list(t["people"]),delivered=[],at=int(time.time())))
     if op in {"approve","delay","status","assign"}: t["history"].append(dict(by=uid,action=op,description=value,at=int(time.time())))
 
 
@@ -280,6 +311,21 @@ async def action(b:dict,user=Depends(identity)):
     except Exception:
         execute("ROLLBACK")
         raise
+    if AI_PROVIDER == "ollama" and op in ("approve","delay","announce") and t.get("updates"):
+        event = t["updates"][-1]
+        targets = {t["people"][uid].get("language","en") for uid in event["recipients"]} - {"en"}
+        async def prepare(target):
+            try:
+                return target, await asyncio.to_thread(cached_announcement, t["code"], event["index"], event["text"], target)
+            except HTTPException:
+                return target, event["text"]
+        translations = dict(await asyncio.gather(*(prepare(target) for target in targets)))
+        t = get(t["code"])
+        for update in t["updates"]:
+            if update["index"] == event["index"]:
+                update["ready_after"] = 0
+                update["translations"] = translations
+        save(t)
     await publish(t)
     return visible(t,user)
 
@@ -297,9 +343,39 @@ async def live(socket:WebSocket):
     finally: clients.pop(socket,None)
 
 
+@app.post("/api/trip-question")
+def trip_question(body:dict, user=Depends(identity)):
+    trip = get(user.get("code", ""))
+    if not trip or not allowed(trip, user):
+        raise HTTPException(403, "Trip unavailable")
+    stops = [s for s in trip["stops"] if s["status"] in ("Current", "Upcoming", "Scheduled")]
+    if AI_PROVIDER != "ollama" or not stops:
+        raise HTTPException(503, "Trip detail unavailable")
+    result = ollama_chat("Classify the question. Choose place, time, instructions, or unavailable. "
+                         "You are labeling a question, not answering it. Where do I meet the group means place. When do we leave means time. What should I do there means instructions. Use unavailable for unrelated questions.",
+                         str(body.get("q",""))[:2000], {"type":"string","enum":["place","time","instructions","unavailable"]}, 64)
+    if result not in ("place","time","instructions"):
+        return {"available":False}
+    stop = stops[0]
+    return {"available":True, "field":result, "value":stop.get("at" if result=="time" else result)}
+
+
+cached_announcement = lru_cache(maxsize=512)(
+    lambda code, revision, text, target: ollama_translate(text, "en", target))
+
+
 @app.post("/api/translate")
 def translate(body:dict,user=Depends(identity)):
     if body.get("source") not in LANGS or body.get("target") not in LANGS or not isinstance(body.get("q"),str) or not 0<len(body["q"])<=2000: raise HTTPException(400,"Check the language and phrase")
+    if body["source"] == body["target"]:
+        return body["q"]
+    if AI_PROVIDER == "ollama":
+        index = body.get("announcement")
+        if type(index) is int and user["role"] == "tourist" and body["source"] == "en":
+            trip = get(user["code"])
+            if trip and 0 < index <= len(trip["alerts"]) and trip["alerts"][index-1] == body["q"]:
+                return cached_announcement(trip["code"], index, body["q"], body["target"])
+        return ollama_translate(body["q"], body["source"], body["target"])
     key=os.getenv("TRANSLATION_API_KEY")
     if not key: raise HTTPException(503,"Translation key not set")
     payload=json.dumps({k:body[k] for k in ("q","source","target")} | {"format":"text"}).encode()

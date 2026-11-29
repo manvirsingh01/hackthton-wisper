@@ -32,12 +32,12 @@ async def deliver(code):
             found["pushed"]=True
             save(latest)
     for event in t.get("updates",[]):
-        if time.time()-event["at"]>900: continue
+        if event.get("ready_after",0)>time.time() or time.time()-event["at"]>900: continue
         for uid in event["recipients"]:
             person=t["people"].get(uid,{})
             if not person.get("subscription") or uid in event.get("pushed",[]) or uid in event["delivered"]: continue
             labels={"en":"Group update","hi":"समूह सूचना","pa":"ਸਮੂਹ ਸੁਨੇਹਾ","ta":"குழு அறிவிப்பு","te":"బృంద సమాచారం","kn":"ಗುಂಪಿನ ಮಾಹಿತಿ","mr":"गट सूचना","bn":"দলের খবর"}
-            try: await asyncio.to_thread(send,person["subscription"],labels.get(person["language"],"Group update"),"update-"+str(event["index"]))
+            try: await asyncio.to_thread(send,person["subscription"],event.get("translations",{}).get(person["language"],event["text"]),"update-"+str(event["index"]))
             except Exception: continue
             latest=get(code)
             for e in latest.get("updates",[]):
@@ -52,7 +52,7 @@ async def deliver(code):
             live=next((x for x in current["reminders"] if x["id"]==r["id"] and x["active"]),None)
             if not live: break
             try:
-                await asyncio.to_thread(send,p["subscription"],prefix.get(p["language"],"Meet at")+" "+r["place"],r["id"])
+                await asyncio.to_thread(send,p["subscription"],prefix.get(p["language"],"Meet at")+" "+r["place"]+" · "+r["instructions"],r["id"])
             except Exception:
                 continue
             current=get(code)

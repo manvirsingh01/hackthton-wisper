@@ -1,4 +1,4 @@
-const cache = 'wisper-shell-v3';
+const cache = 'wisper-shell-v8';
 const shell = ['/', '/style.css', '/app.js', '/language.js', '/planner.js', '/speech.js', '/react.js', '/react-dom.js'];
 self.oninstall = e => e.waitUntil(caches.open(cache).then(c => c.addAll(shell)).then(() => self.skipWaiting()));
 self.onactivate = e => e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('wisper-shell-') && k !== cache).map(k => caches.delete(k)))).then(() => self.clients.claim()));

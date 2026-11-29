@@ -1,6 +1,8 @@
 const h = React.createElement, { useState, useEffect, useRef } = React;
 const languages = { en: 'English', hi: 'हिन्दी', pa: 'ਪੰਜਾਬੀ', ta: 'தமிழ்', te: 'తెలుగు', kn: 'ಕನ್ನಡ', mr: 'मराठी', bn: 'বাংলা' };
 const roles = { agency: ['Travel agency', 'Create trips and assign guides.'], guide: ['Guide', 'Plan stops and update your group.'], tourist: ['Tourist', 'Find your group and your next stop.'] };
+const macShortcut = /Mac/.test(navigator.userAgentData?.platform || navigator.platform || '');
+const shortcutLabel = macShortcut ? 'Control + Option + W' : 'Ctrl + Alt + W';
 const button = (label, fn, props = {}) => h('button', { type: 'button', onClick: fn, ...props }, label);
 const field = (name, label, type = 'text') => h('input', { key: name, name, type, placeholder: label, 'aria-label': label, required: true, maxLength: 500 }
 );
@@ -50,6 +52,7 @@ function App() {
     const [conversation, setConversation] = useState(false), [banner, setBanner] = useState("");
     const idle = useRef(null), flushing = useRef(false), activeToken = useRef(account?.token);
     activeToken.current = account?.token;
+    const [manual, setManual] = useState(false);
     const recognition = useRef(null), receipts = useRef(new Set()), previousAlerts = useRef(null);
     const trip = trips.find(t => t.code === code) || trips[0], next = trip?.stops.find(s => s.kind === 'Meeting Point' && s.at * 1000 > now) || trip?.stops.find(s => s.at * 1000 > now), words = phrases[lang];
     const date = n => new Date(n * 1000).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' });
@@ -67,7 +70,7 @@ function App() {
             speechSynthesis.speak(u);
         }
     }
-    function leave() { if(account) api("logout", account.token, {}).catch(() => { }); clearTimeout(idle.current); setConversation(false); setBanner(''); sessionStorage.removeItem('pending'); recognition.current?.abort(); window.speechSynthesis?.cancel(); sessionStorage.removeItem('account'); sessionStorage.removeItem('itineraries'); setAccount(null); setTrips([]); setCode(''); setRole(''); setPlan(null); setCmd(''); status(''); receipts.current.clear(); previousAlerts.current = null; }
+    function leave() { if(account) api("logout", account.token, {}).catch(() => { }); clearTimeout(idle.current); setConversation(false); setBanner(''); sessionStorage.removeItem('pending'); recognition.current?.abort(); recognition.current = null; listen(false); setManual(false); window.speechSynthesis?.cancel(); sessionStorage.removeItem('account'); sessionStorage.removeItem('itineraries'); setAccount(null); setTrips([]); setCode(''); setRole(''); setPlan(null); setCmd(''); status(''); receipts.current.clear(); previousAlerts.current = null; }
     useEffect(
         () => { localStorage.removeItem('trips'); fetch('/api/config').then(r => r.json()).then(setConfig).catch(() => { }); navigator.serviceWorker?.register('/sw.js'); const tick = setInterval(() => setNow(Date.now()), 10000); return () => clearInterval(tick); },
         []
@@ -127,9 +130,11 @@ function App() {
             sessionStorage.setItem('account', JSON.stringify(session));
             setAccount(session);
             status('');
+            return true;
         }
         catch(e) {
             status(e.message);
+            return false;
         }
     }
     async function flush() {
@@ -177,6 +182,8 @@ function App() {
                 return false;
             setTrips(old => old.some(t => t.code === updated.code) ? old.map(t => t.code === updated.code ? updated : t) : [...old, updated]);
             setCode(updated.code);
+            const acknowledgements = {create:'Trip created.', assign:'Guide assigned.', status:'Trip status updated.', announce:'Announcement sent.', delay:'Schedule updated.', approve:'Itinerary saved.', feedback:'Feedback saved.', attendance:'Attendance saved.', coordination:'Comparison saved.', resolve:'Help request resolved.'};
+            if(acknowledgements[op]) speak(acknowledgements[op]);
             return true;
         }
         catch(e) {
@@ -229,12 +236,12 @@ function App() {
             if(!idx || offline)
                 return;
             let cancelled = false;
-            const text = trip.alerts[idx - 1], local = localizedAlert(text, lang);
+            const text = trip.alerts[idx - 1], local = trip.localized_updates?.[idx] || localizedAlert(text, lang);
             async function announce() {
                 let result = local;
                 if(lang !== 'en' && text === local) {
                     try {
-                        result = await api('translate', account.token, { q: text, source: 'en', target: lang });
+                        result = await api('translate', account.token, { q: text, source: 'en', target: lang, announcement: idx });
                     }
                     catch {
                         result = text + ' (translation unavailable)';
@@ -256,15 +263,17 @@ function App() {
             act('language', v);
     }
     async function mic(callback, source = lang) {
-        if(listening) {
-            recognition.current?.stop();
+        if(recognition.current) {
+            recognition.current.stop();
             return;
         }
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
         if(config.stt && account) {
+            const session = account.token, pending = {stop() {}, abort() {}};
+            recognition.current = pending;
             listen(true);
             try {
-                recognition.current = await recordSpeech(
+                const recording = await recordSpeech(
                     account.token,
                     source,
                     text => {
@@ -273,39 +282,66 @@ function App() {
                         else
                             status('Review your words below.');
                     },
-                    status,
-                    () => listen(false)
+                    error => { if(activeToken.current === session) { setManual(true); status(error); } },
+                    () => {
+                        if(recognition.current === recording) {
+                            recognition.current = null;
+                            listen(false);
+                        }
+                    }
                 );
+                if(recognition.current === pending && activeToken.current === session)
+                    recognition.current = recording;
+                else
+                    recording.abort();
             }
             catch(e) {
-                listen(false);
-                status(e.message);
+                if(recognition.current === pending) {
+                    recognition.current = null;
+                    listen(false);
+                    setManual(true);
+                    status(e.message);
+                }
             }
             return;
         }
         if(!SR) {
-            status('Voice input unavailable in this browser · cloud key not set. Type your request below.');
+            setManual(true);
+            status('Voice input unavailable. You can use the manual controls.');
             return;
         }
         const r = new SR;
         recognition.current = r;
         r.lang = source + '-IN';
         r.onresult = e => {
+            if(recognition.current !== r) return;
             const item = e.results[0][0]; if(item.confidence > 0 && item.confidence < 0.45) {
                 status(words[7]);
                 return;
-            } setCmd(item.transcript); if(typeof callback === 'function')
+            } if(account) setCmd(item.transcript); if(typeof callback === 'function')
                 callback(item.transcript);
             else
                 status('Review your words below.');
         };
-        r.onerror = () => status(words[7]);
-        r.onend = () => listen(false);
+        r.onerror = e => {
+            if(e.error === 'aborted' || recognition.current !== r) return;
+            setManual(true);
+            status('Could not capture speech (' + e.error + '). Try again or use manual controls.');
+        };
+        r.onend = () => {
+            if(recognition.current === r) {
+                recognition.current = null;
+                listen(false);
+            }
+        };
         try {
             r.start();
             listen(true);
         }
         catch {
+            recognition.current = null;
+            listen(false);
+            setManual(true);
             status(words[7]);
         }
     }
@@ -330,76 +366,93 @@ function App() {
     async function help() {
         if(!confirm('Send a private help request to your guide?'))
             return;
+        await sendHelp(navigator.geolocation && confirm('Share your location only with your guide?'));
+    }
+    async function sendHelp(shareLocation = false) {
         let location;
-        const value = 'Please help me rejoin the group.';
-        if(navigator.geolocation && confirm('Share your location only with your guide?')) {
+        if(shareLocation && navigator.geolocation) {
             try {
                 const p = await new Promise((ok, fail) => navigator.geolocation.getCurrentPosition(ok, fail, { timeout: 8000 }));
                 location = [p.coords.latitude, p.coords.longitude];
             }
             catch { }
         }
-        if(await act('help', value, { location }) === true)
-            status('Help request sent to your guide.');
+        if(await act('help', 'Please help me rejoin the group.', { location }) === true)
+            await speak('Help request sent to your guide.');
     }
     function conversationTurn(source, to) {
         const renew = () => { clearTimeout(idle.current); idle.current = setTimeout(() => { setConversation(false); act('conversation', 'end'); }, 300000); };
         renew();
         mic(text => { renew(); translate(text, source, to); }, source);
     }
-    async function request() {
-        let intent = role === 'guide' ? (/\d+\s*(min|मिनट)/i.test(cmd) ? 'adjust_schedule' : 'plan_trip') : /help|lost|separated/i.test(cmd) ? 'request_help' : /meet|next|where/i.test(cmd) || normalizePhrase(cmd) === normalizePhrase(words[0]) ? 'ask_question' : 'unrecognized';
+    async function request(spoken) {
+        const command = typeof spoken === "string" ? spoken : cmd;
+        let intent = role === 'guide' ? (/\d+\s*(min|मिनट)/i.test(command) ? 'adjust_schedule' : 'plan_trip') : /help|lost|separated/i.test(command) ? 'request_help' : /meet|next|where/i.test(command) || normalizePhrase(command) === normalizePhrase(words[0]) ? 'ask_question' : 'unrecognized';
         let parsed;
-        if(config.nlu && cmd.trim()) {
+        if(config.nlu && command.trim()) {
             try {
-                parsed = await api('interpret', account.token, { text: cmd });
+                parsed = await api('interpret', account.token, { text: command });
                 intent = parsed.intent || 'unrecognized';
             }
             catch {
                 status('Using local language rules.');
             }
         }
-        if(cmd.trim())
-            act('voice', cmd, { intent, language: lang });
+        if(command.trim())
+            act('voice', command, { intent, language: lang });
         if(parsed?.intent === 'unknown')
             return speak(words[7]);
         if(parsed?.intent === 'translate')
-            return translate();
+            return translate(command);
         if(role === 'tourist' && parsed?.intent === 'request_help')
-            return help();
-        if(role === 'tourist' && parsed?.intent === 'ask_question')
+            return reviewVoiceHelp();
+        if(role === 'tourist' && parsed?.intent === 'ask_question') {
+            try {
+                const answer = await api('trip-question', account.token, {q:command});
+                let text = answer.available && answer.value ? (answer.field === 'time' ? date(answer.value) : answer.value) : 'That trip detail is unavailable.';
+                if(lang !== 'en' && answer.field !== 'time') {
+                    try { text = await api('translate', account.token, {q:text, source:'en', target:lang}); } catch {}
+                }
+                return speak(text);
+            } catch {}
+
             return speak(next ? words[4] + ' ' + next.place + ' · ' + date(next.at) : words[8]);
+        }
         if(role === 'guide' && parsed?.intent === 'adjust_schedule' && Number(parsed.minutes) > 0) {
             setPlan({ delay: String(parsed.minutes) });
+            await speak('Delay upcoming stops by ' + parsed.minutes + ' minutes? Say approve change to continue.');
             return;
         }
-        if(!cmd.trim())
+        if(!command.trim())
             return status(words[7]);
         if(role === 'tourist') {
-            if(normalizePhrase(cmd) === normalizePhrase(words[1]) || /help|separated|lost/i.test(cmd))
-                return help();
-            if(normalizePhrase(cmd) === normalizePhrase(words[0]) || /meet|next|where|समय|कहाँ|kitne|kahan/i.test(cmd))
+            if(normalizePhrase(command) === normalizePhrase(words[1]) || /help|separated|lost/i.test(command))
+                return reviewVoiceHelp();
+            if(normalizePhrase(command) === normalizePhrase(words[0]) || /meet|next|where|समय|कहाँ|kitne|kahan/i.test(command))
                 return speak(next ? words[4] + ' ' + next.place + ' · ' + date(next.at) : words[8]);
             return speak(words[7]);
         }
-        const delay = cmd.match(/(\d+)\s*(?:min|मिनट|मिनिट|ਮਿੰਟ|நிமிட|నిమిష|ನಿಮಿಷ|মিনিট)/i);
+        const delay = command.match(/(\d+)\s*(?:min|मिनट|मिनिट|ਮਿੰਟ|நிமிட|నిమిష|ನಿಮಿಷ|মিনিট)/i);
         if(delay) {
             setPlan({ delay: delay[1] });
             return;
         }
-        const source = Array.isArray(parsed?.stops) && parsed.stops.length ? parsed.stops.join(', ') : cmd;
+        const source = Array.isArray(parsed?.stops) && parsed.stops.length ? parsed.stops.join(', ') : command;
         const items = draftItinerary(source, trip, dayStart);
         try {
             const conditions = await api('conditions', account.token, { points: items.map(s => s.place), destination: trip.destination });
             let shift = 0;
             conditions.routes.forEach((route, i) => { shift += (route.minutes - 30) * 60; items[i + 1].at += shift; items[i + 1].instructions = route.minutes + ' min transit · ' + route.label; });
+            conditions.instructions?.forEach((line,i) => { items[i].instructions = [line,items[i].instructions].filter(Boolean).join(' · '); });
             status('Weather · ' + conditions.weather);
         }
         catch {
             status('Travel time and weather (simulated)');
         }
-        if(items.length)
+        if(items.length) {
             setPlan({ items });
+            await speak('Proposed stops: ' + items.map(s => s.place).join(', ') + '. Say approve change to save.');
+        }
         else
             status(words[7]);
     }
@@ -412,10 +465,206 @@ function App() {
         }
     }
     const current = trip?.stops.find(s => s.status === 'Current');
+    const [registrationKey, setRegistrationKey] = useState('');
+    const voiceDraft = useRef(null), voiceBusy = useRef(false);
+    useEffect(() => { voiceDraft.current = null; }, [account?.token, trip?.code]);
+    function reviewVoiceHelp() {
+        voiceDraft.current = {confirm: () => sendHelp()};
+        return speak('Send a private help request without your location? Activate Wisper and say confirm or cancel.');
+    }
+    async function voiceTask(text) {
+        text = text.trim();
+        if(!text) return;
+        const session = account.token, selected = trip?.code;
+        const valid = () => activeToken.current === session && document.querySelector('[data-assistant-trip]')?.dataset.assistantTrip === (selected || '');
+        const prior = voiceDraft.current;
+        if(prior?.confirm && /^(yes|confirm|do it|okay|हाँ|हां|ਹਾਂ|ಹೌದು|हो|ஆம்|అవును|হ্যাঁ)[.! ]*$/iu.test(text.trim())) {
+            voiceDraft.current = null;
+            if(valid()) await prior.confirm();
+            return;
+        }
+        if(/^(cancel|stop|no|रद्द|नहीं|ਰੱਦ|ਨਹੀਂ|ರದ್ದು|ಬೇಡ|வேண்டாம்|వద్దు|না|नको)[.! ]*$/iu.test(text.trim())) {
+            voiceDraft.current = null;
+            return speak('Cancelled.');
+        }
+        if(/^(switch dashboard|switch role|sign out|log out)[.! ]*$/i.test(text)) {
+            voiceDraft.current = {confirm: () => { if(valid()) leave(); }};
+            return speak('Sign out and choose another dashboard? Say confirm or cancel.');
+        }
+        if(role === 'tourist' && /^(share my location with (my|the) guide|send help with my location)[.! ]*$/i.test(text)) {
+            voiceDraft.current = {confirm: () => { if(valid()) return sendHelp(true); }};
+            return speak('Share your device location with your guide in a private help request? Say confirm or cancel.');
+        }
+        if(voiceBusy.current) return;
+        voiceBusy.current = true;
+        voiceDraft.current = null;
+        try {
+            const entries = [];
+            for(const f of document.querySelectorAll('form:not([data-voice-ignore])')) {
+                const inputs = [...f.querySelectorAll('input[name]')];
+                const label = f.querySelector('button')?.textContent;
+                if(label && inputs.length) entries.push({label, inputs, f});
+            }
+            for(const b of document.querySelectorAll('button')) {
+                if(b.closest('form') || b.closest('header') || b.dataset.voiceIgnore !== undefined || b.disabled) continue;
+                const label = b.textContent.trim();
+                if(!label || ['Speak','Stop','Review request','Copy'].includes(label)) continue;
+                const context = b.closest('article')?.querySelector('b, h2, small')?.textContent;
+                entries.push({label:context ? label + ' · ' + context : label, b});
+            }
+            for(const select of document.querySelectorAll('select')) {
+                const stop = select.closest('fieldset')?.querySelector('legend')?.textContent;
+                const label = select.getAttribute('aria-label') || select.closest('label')?.firstChild?.textContent || 'Choose option';
+                entries.push({label:stop ? stop + ' ' + label : label, select});
+            }
+            for(const input of document.querySelectorAll('.draft input, input[type="time"]')) {
+                const stop = input.closest('fieldset')?.querySelector('legend')?.textContent || '';
+                const label = stop + ' ' + (input.closest('label')?.firstChild?.textContent || 'Time');
+                entries.push({label:label.trim(), edit:input});
+            }
+            const choices = entries.slice(0,149).map((e,i) => ({id:String(i), label:e.label,
+                fields:e.select ? [{name:'value',type:'text',required:true}] : e.edit ? [{name:'value',type:e.edit.type,required:true}] : e.inputs?.map(v => ({name:v.name, required:v.required, type:v.type})),
+                options:e.select ? [...e.select.options].map(o => o.textContent) : undefined}));
+            if(trip && role !== 'agency') choices.push({id:'travel',label:'Plan itinerary, delay, translate or ask trip question'});
+            if(config.assistant === false && trip && role !== 'agency') return await request(text);
+            const r = await api('assistant', session, {text, choices, language:lang, today:localDateTime(Date.now()/1000).slice(0,10), draft:prior?.data});
+            if(!valid()) return;
+            if(r.action === 'travel' && trip && role !== 'agency') {
+                voiceDraft.current = null;
+                return await request(text);
+            }
+            const entry = choices.some(choice => choice.id === r.action) ? entries[Number(r.action)] : null;
+            if(!entry) return speak(r.reply || 'Please say that again.');
+            const supplied = Object.fromEntries(r.values.filter(v => v && typeof v.field === 'string' && typeof v.value === 'string').map(v => [v.field,v.value]));
+            const values = {...(prior?.data?.action === entry.label ? prior.data.values : {}), ...supplied};
+            const data = {action:entry.label, values};
+            let run;
+            if(entry.f) {
+                const draft = entry.f.cloneNode(true);
+                const copyValues = form => {
+                    for(const input of form.querySelectorAll('input[name]')) {
+                        if(Object.hasOwn(values, input.name)) input.value = values[input.name];
+                        else input.value = entry.inputs.find(field => field.name === input.name).value;
+                    }
+                };
+                copyValues(draft);
+                if(!draft.checkValidity()) {
+                    voiceDraft.current = {data};
+                    return speak(r.reply || 'What is the missing detail?');
+                }
+                run = () => { copyValues(entry.f); entry.f.requestSubmit(); };
+            } else if(entry.edit) {
+                if(!values.value) return speak('What value should I use?');
+                run = () => {
+                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(entry.edit,values.value);
+                    entry.edit.dispatchEvent(new Event('input',{bubbles:true}));
+                };
+            } else if(entry.select) {
+                const option = [...entry.select.options].find(o => Object.values(values).includes(o.textContent));
+                if(!option) return speak('Which option would you like?');
+                run = () => { entry.select.value = option.value; entry.select.dispatchEvent(new Event('change',{bubbles:true})); };
+            } else run = entry.b.classList.contains('help') ? () => sendHelp() : () => entry.b.click();
+            const summary = entry.label + ' ' + (entry.inputs ? entry.inputs.map(x => x.name + ' ' + (values[x.name] ?? x.value)) : Object.values(values)).join(', ');
+            voiceDraft.current = {data, confirm: () => { const control = entry.f || entry.edit || entry.select || entry.b;
+                if(valid() && control.isConnected && !control.disabled) run(); }};
+            await speak(summary + '. Tap the assistant and say confirm or cancel.');
+        } catch(e) {
+            if(valid()) {
+                setManual(true);
+                if(!config.assistant && trip && role !== 'agency') await request(text);
+                else await speak(e.message);
+            }
+        }
+        finally { voiceBusy.current = false; }
+    }
+    const accessTurn = useRef(null);
+    useEffect(() => { accessTurn.current = null; }, [account?.token]);
+    function beginAccess(id, register = false) {
+        setRole(id);
+        setRegistrationKey('');
+        const step = register && id === 'agency' ? 'name' : 'key';
+        accessTurn.current = {role:id, register, step, data:{}};
+        speak(step === 'name' ? 'Say your agency name.' :
+            'Say your ' + (id === 'agency' ? 'agency password' : 'joining code') + ', or say register.');
+    }
+    async function accessSpeech(raw) {
+        const text = raw.trim().replace(/[.!?]$/, '');
+        const command = text.toLowerCase();
+        if(!role || /^(switch to|sign in as|log in as|register as) /.test(command)) {
+            const id = /agency|agent|एजेंसी|ਏਜੰਸੀ|ಏಜೆನ್ಸಿ/.test(command) ? 'agency' : /guide|गाइड|ਗਾਈਡ|ಗೈಡ್/.test(command) ? 'guide' :
+                /tourist|travell?er|यात्री|पर्यटक|ਯਾਤਰੀ|ಪ್ರವಾಸಿ/.test(command) ? 'tourist' : '';
+            if(id) beginAccess(id, /register|sign up/.test(command));
+            else speak('Say travel agency, guide, or tourist.');
+            return;
+        }
+        if(/^(register|sign up|create account)$/.test(command)) return beginAccess(role,true);
+        if(/^(cancel|start over)$/.test(command)) return beginAccess(role);
+        const turn = accessTurn.current || {role, register:false, step:'key', data:{}};
+        accessTurn.current = turn;
+        if(turn.step === 'continue' && /^(continue|open dashboard|sign in)$/.test(command)) {
+            if(await login({key:turn.data.key})) speak('Dashboard open.');
+            return;
+        }
+        if(turn.step === 'key') {
+            let key = text.replace(/^(?:my (?:code|password) is|code is|password is)\s+/i,'');
+            if(/^spell /i.test(key)) {
+                key = key.slice(6).split(/\s+/).map((v,i,a) => {
+                    if(/^(capital|uppercase|lowercase)$/i.test(v)) return '';
+                    if(/^(dash|hyphen)$/i.test(v)) return '-';
+                    if(/^underscore$/i.test(v)) return '_';
+                    return /^(capital|uppercase)$/i.test(a[i-1]) ? v.toUpperCase() : v.toLowerCase();
+                }).join('');
+            } else if(role === 'guide' && /^guide[ -]+jaipur$/i.test(key)) key='GUIDE-JAIPUR';
+            else if(role === 'agency' && /^demo$/i.test(key)) key='demo';
+            turn.data.key = key;
+            if(turn.register || (role === 'tourist' && !key.startsWith('WSP-'))) {
+                turn.step = 'name';
+                return speak('Say your name.');
+            }
+        } else if(turn.step === 'name') {
+            turn.data.name = text.replace(/^(?:my name is|my agency is|agency name is)\s+/i,'');
+        } else if(turn.step === 'confirm') {
+            if(!/^(yes|confirm|register)$/.test(command)) return speak('Say yes to register or cancel to start again.');
+            try {
+                const result = await api('register','',{role, ...turn.data, language:lang});
+                setRegistrationKey(result.key);
+                document.querySelector('details[data-registration]').open = true;
+                turn.data = {key:result.key};
+                turn.step = 'continue';
+                return speak('Registered. Save the personal key shown. Say continue to open your dashboard.');
+            } catch(e) { beginAccess(role,true); return speak(e.message + '. Please try again.'); }
+        }
+        if(turn.register) {
+            turn.step = 'confirm';
+            return speak('Register ' + turn.data.name + ' as ' + roles[role][0] + '? Say yes or cancel.');
+        }
+        if(await login(turn.data)) speak('Dashboard open.');
+        else { accessTurn.current = null; speak('Sign-in failed. Say your access code again.'); }
+    }
+    function wake() {
+        if(voiceBusy.current) return;
+        window.speechSynthesis?.cancel();
+        if(account) {
+            mic(voiceTask);
+        } else {
+            mic(accessSpeech);
+        }
+    }
+    useEffect(() => {
+        function shortcut(e) {
+            if(!e.defaultPrevented && !e.isComposing && !e.repeat && e.ctrlKey && e.altKey &&
+                !e.metaKey && !e.shiftKey && !e.getModifierState('AltGraph') && e.code === 'KeyW') {
+                e.preventDefault();
+                wake();
+            }
+        }
+        window.addEventListener('keydown', shortcut);
+        return () => window.removeEventListener('keydown', shortcut);
+    });
     const cards = !role && h('div', { className: 'roles' },
         ...Object.entries(roles).map(([id, [label, description]]) => button(
             h(React.Fragment, null, h('b', null, label + ' ↗'), description),
-            () => setRole(id),
+            () => beginAccess(id),
             { className: 'role', key: id }
         ))
     );
@@ -433,13 +682,25 @@ function App() {
         form(
             [field(
                 'key',
-                role === 'agency' ? 'Agency password' : 'Joining code',
+                role === 'agency' ? 'Agency password or personal key' : 'Joining code or personal key',
                 role === 'agency' ? 'password' : 'text'
-            ), ...(role === 'tourist' ? [field('name', 'Your name'), h('input', { key: 'phone', name: 'phone', type: 'tel', placeholder: 'Phone for guide (optional)', 'aria-label': 'Phone for guide (optional)' }
+            ), ...(role === 'tourist' ? [h('input', {name:'name', key:'name', placeholder:'Your name (for trip code)', 'aria-label':'Your name (for trip code)'}), h('input', { key: 'phone', name: 'phone', type: 'tel', placeholder: 'Phone for guide (optional)', 'aria-label': 'Phone for guide (optional)' }
             )] : [])],
             'Open dashboard',
             login
         ),
+        h('details', {'data-registration':''}, h('summary', null, 'Register as a new ' + roles[role][0].toLowerCase()),
+            form([field('name', role === 'agency' ? 'Agency name' : 'Your name'),
+                ...(role === 'agency' ? [] : [field('key', role === 'guide' ? 'Guide invitation code' : 'Trip invitation code')])],
+                'Register', async data => {
+                    try {
+                        const result = await api('register', '', {role, ...data, language:lang});
+                        setRegistrationKey(result.key);
+                        status('Registration complete.');
+                    } catch (e) { status(e.message); }
+                }),
+            registrationKey && h('div', null, h('p', null, 'Save your personal sign-in key'), h('code', null, registrationKey),
+                button('Continue to dashboard', () => login({key:registrationKey})))),
         demo && h('p', null, 'Sample access · ' + ({ agency: 'demo', guide: 'GUIDE-JAIPUR', tourist: 'JAIPUR' }[role]))
     );
     const guides = Array.from(new Set(trips.map(t => t.guide))).sort();
@@ -485,24 +746,10 @@ function App() {
 
     );
     const voice = trip && role !== 'agency' && h('section', null,
-        button(
-            h(React.Fragment, null,
-                h('svg', { viewBox: '0 0 24 24', width: 28, height: 28, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true },
-                    h('rect', { x: 9, y: 2, width: 6, height: 13, rx: 3 }),
-                    h('path', { d: 'M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8' })
-                ),
-                listening ? 'Stop' : 'Speak'
-            ),
-            mic,
-            { className: 'mic', 'aria-pressed': listening }
-        ),
-        h('input', { value: cmd, onChange: e => setCmd(e.target.value), 'aria-label': 'Voice request', placeholder: 'Speak or type your request' }
-        ),
-        role === 'guide' && h('label', null,
+        role === 'guide' && h('details', null, h('summary', null, 'Planning settings'), h('label', null,
             'Day starts ',
             h('input', { type: 'time', value: dayStart, onChange: e => setDayStart(e.target.value || '09:00') })
-        ),
-        button('Review request', request),
+        )),
         plan && h(Draft, { plan, setPlan, approve }),
         h('details', null,
             h('summary', null, 'Two-way translation'),
@@ -541,7 +788,11 @@ function App() {
     return h(React.Fragment, null,
         h('header', null, h('strong', null, 'Wisper'), role ? button('Switch dashboard', leave) : 'Group travel'),
         h('h1', null, roles[role]?.[0] || 'Travel together.'),
-        !role && h('p', null, 'Choose your dashboard to get started.'),
+        !role && h('p', null, 'Tap Talk to Wisper and say agency, guide, or tourist.'),
+        button(listening ? 'Stop listening' : 'Talk to Wisper · ' + shortcutLabel, wake,
+            {className:'mic', 'aria-pressed':listening, 'aria-keyshortcuts':'Control+Alt+W',
+                'data-assistant-trip':trip?.code || '', 'data-voice-ignore':''}),
+        role && !account && h('p', null, 'Tap the microphone for each answer. Say your access code or say register. For a mixed-case key, say spell and use capital, dash, or underscore.'),
         cards,
         entry,
         banner && h('aside', { className: 'banner' }, banner),
@@ -549,6 +800,12 @@ function App() {
         account && h(React.Fragment, null,
             offline && h('p', null, 'Offline · saved itinerary'),
             selectLanguage(lang, 'Your language', changeLang),
+            button(manual ? 'Hide typed requests' : 'Use typed requests', () => setManual(!manual),
+                {'aria-expanded':manual, 'data-voice-ignore':''}),
+            manual && h('form', {'data-voice-ignore':'', onSubmit: e => { e.preventDefault(); voiceTask(cmd); }},
+            h('input', {value:cmd, onChange:e => setCmd(e.target.value), 'aria-label':'Voice request',
+                placeholder:'Type a request', required:true, maxLength:2000}),
+            h('button', null, 'Send typed request')),
             agency,
             trip && h('section', null,
                 h('h2', null, trip.name),
