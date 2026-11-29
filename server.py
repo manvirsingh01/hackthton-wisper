@@ -1,36 +1,74 @@
 import asyncio
 from functools import lru_cache
-import html
 import json
 import os
 import secrets
 import time
-import urllib.request
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager, suppress
 from datetime import date
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from access import allowed, authenticate, identity, visible
 from push import deliver, subscription_valid
-from providers import ollama_chat, AI_PROVIDER, nlu_available, ollama_translate, router
+from providers import gemini_json, gemini_translate, nlu_available, router
 from storage import digest, execute, get, issue, save, trips
 
 LANGS = {"en","hi","pa","ta","te","kn","mr","bn"}
-agencies = json.loads(os.getenv("AGENCY_ACCOUNTS") or "{}") or {"Wisper": os.getenv("AGENCY_PASSWORD") or "demo"}
-demo = not (os.getenv("AGENCY_PASSWORD") or os.getenv("AGENCY_ACCOUNTS"))
+configured_agencies = json.loads(os.getenv("AGENCY_ACCOUNTS") or "{}")
+agency_password = (os.getenv("AGENCY_PASSWORD") or "").strip()
+if not isinstance(configured_agencies,dict) or any(
+        not isinstance(name,str) or not name.strip() or not isinstance(password,str) or not password.strip()
+        for name,password in configured_agencies.items()):
+    raise ValueError("AGENCY_ACCOUNTS must map agency names to non-empty passwords")
+agencies = configured_agencies or {"Wisper":agency_password or "demo"}
+demo = not configured_agencies and not agency_password
+host_bind = os.getenv("HOST_BIND", "127.0.0.1")
+if ((demo or any(password=="demo" for password in agencies.values()))
+        and host_bind not in {"127.0.0.1", "localhost", "::1"}):
+    raise RuntimeError("Set non-demo agency credentials before exposing the app beyond localhost")
 clients = {}
-failures = defaultdict(deque)
+failures = OrderedDict()
+MAX_LOGIN_CLIENTS = 4096
+HISTORY_LIMIT = 500
 
 
 def blank(name, agency, guide, contact):
-    code = secrets.token_hex(3).upper()
+    code = secrets.token_hex(8).upper()
     while get(code):
-        code = secrets.token_hex(3).upper()
+        code = secrets.token_hex(8).upper()
     return dict(name=name, agency=agency, code=code, guide=guide, contact=contact,
                 guide_code=secrets.token_urlsafe(10), destination="", start="", end="", status="Planning",
                 stops=[], members=[], people={}, alerts=[], help_requests={}, receipts={}, history=[],
-                reminders=[], metrics={"feedback":{}, "voice":[], "coordination":{}, "attendance":{}}, conversations={})
+                reminders=[], metrics={"feedback":{}, "voice":[], "coordination":{}, "attendance":{}},
+                conversations={}, updates=[], next_update_index=0)
+
+
+def append_recent(items, item):
+    items.append(item)
+    if len(items) > HISTORY_LIMIT:
+        del items[:-HISTORY_LIMIT]
+
+
+def deduplicate_stops(t):
+    seen=set()
+    stops=[]
+    removed=[]
+    for stop in t["stops"]:
+        identity=(str(stop["place"]).strip().casefold(),stop["at"])
+        if identity in seen:
+            removed.append(stop)
+        else:
+            seen.add(identity)
+            stops.append(stop)
+    if removed:
+        t["stops"]=stops
+        duplicate_reminders={
+            f"{kind}/{stop['id']}/{stop['at']}"
+            for stop in removed for kind in ("reminder","started")
+        }
+        t["reminders"]=[r for r in t["reminders"] if r.get("id") not in duplicate_reminders]
+    return bool(removed)
 
 
 def clean_stop(place, at, minutes=45, instructions="", kind="Sightseeing"):
@@ -43,7 +81,7 @@ def clean_stop(place, at, minutes=45, instructions="", kind="Sightseeing"):
 
 
 def initialize():
-    if not trips():
+    if demo and not trips():
         t=blank("Jaipur heritage trail",next(iter(agencies)),"Aditi Sharma","+91 00000 00000 (demo)")
         t.update(code="JAIPUR",destination="Jaipur",status="Active",members=["Meera","Arjun","Simran"])
         start=int(time.time()//60*60)+1800
@@ -55,13 +93,28 @@ def initialize():
             t.setdefault(k,v)
         if t["code"]=="JAIPUR":
             t["destination"]=t["destination"] or "Jaipur"
-            if t["stops"] and t["status"]=="Planning": t["status"]="Active"
+            if not demo:
+                t["status"]="Cancelled"
+            elif t["stops"] and t["status"]=="Planning": t["status"]="Active"
             if demo and not any(e.get("action")=="assign" for e in t["history"]): t["guide_code"]="GUIDE-JAIPUR"
             elif not demo and t["guide_code"]=="GUIDE-JAIPUR": t["guide_code"]=secrets.token_urlsafe(10)
         for s in t["stops"]:
             if "id" not in s: s.update(clean_stop(s["place"],s["at"]))
+        deduplicate_stops(t)
         # Old help messages contained free-form coordinates and had no owner identifier.
         t["help_requests"]={k:v for k,v in t["help_requests"].items() if isinstance(v,dict)}
+        t["alerts"]=t.get("alerts",[])[-HISTORY_LIMIT:]
+        t["updates"]=t.get("updates",[])[-HISTORY_LIMIT:]
+        t["history"]=t.get("history",[])[-HISTORY_LIMIT:]
+        metrics=t.setdefault("metrics",{})
+        metrics["voice"]=metrics.get("voice",[])[-HISTORY_LIMIT:]
+        for event in metrics["voice"]:
+            event.pop("transcript",None)
+        t["next_update_index"]=max(
+            t.get("next_update_index",0),
+            len(t["alerts"]),
+            max((event.get("index",0) for event in t["updates"]),default=0),
+        )
         save(t)
 
 
@@ -123,7 +176,8 @@ app.include_router(router)
 
 @app.get("/api/config")
 async def config():
-    return {"demo":demo,"stt":bool(os.getenv("STT_API_KEY")),"tts":bool(os.getenv("TTS_API_KEY")),"nlu":nlu_available(),"assistant":AI_PROVIDER=="ollama","push":os.getenv("VAPID_PUBLIC_KEY","")}
+    available=nlu_available()
+    return {"demo":demo,"stt":available,"tts":available,"nlu":available,"assistant":available,"push":os.getenv("VAPID_PUBLIC_KEY","")}
 
 
 @app.post("/api/register")
@@ -149,12 +203,16 @@ async def register(body:dict, request:Request):
 
 @app.post("/api/session")
 async def login(body:dict, request:Request):
-    attempts=failures[request.client.host if request.client else "local"]
+    source=request.client.host if request.client else "local"
+    attempts=failures.pop(source,deque())
     now=time.monotonic()
     while attempts and attempts[0]<now-60: attempts.popleft()
+    if attempts: failures[source]=attempts
     if len(attempts)>=20: raise HTTPException(429,"Too many unsuccessful attempts. Try again in one minute.")
     role=body.get("role")
     key=str(body.get("key","")).strip()
+    if role not in {"agency","guide","tourist"}: raise HTTPException(400,"Choose a dashboard")
+    if not key: raise HTTPException(400,"Enter your agency password or access code")
     if key.startswith("WSP-"):
         row = execute("SELECT data FROM registrations WHERE key_hash=? AND role=?", (digest(key),role)).fetchone()
         if row:
@@ -191,6 +249,9 @@ async def login(body:dict, request:Request):
             await publish(t)
             return {"token":issue(dict(role=role,code=t["code"],name=name,id=uid)),"resume":resume}
     attempts.append(now)
+    failures[source]=attempts
+    while len(failures)>MAX_LOGIN_CLIENTS:
+        failures.popitem(last=False)
     raise HTTPException(403,"Code not recognized. Check your access details.")
 
 
@@ -215,6 +276,7 @@ async def listing(user=Depends(identity)):
 
 def change(t,op,value,b,u):
     uid=u["id"]
+    update_text=None
     if op=="assign":
         t.pop("guide_subscription",None)
         t.update(guide=value,contact=str(b.get("contact",""))[:120],guide_code=secrets.token_urlsafe(10))
@@ -226,9 +288,13 @@ def change(t,op,value,b,u):
         if not isinstance(items,list) or not 1<=len(items)<=100: raise HTTPException(400,"Review the proposed stops")
         stops=[clean_stop(s.get("place"),s.get("at"),s.get("minutes",45),s.get("instructions",""),s.get("kind","Sightseeing")) for s in items if isinstance(s,dict)]
         if len(stops)!=len(items): raise HTTPException(400,"Invalid stop")
-        t["stops"]=sorted(t["stops"]+stops,key=lambda s:s["at"])
+        combined={"stops":t["stops"]+stops,"reminders":t["reminders"]}
+        deduplicate_stops(combined)
+        if len(combined["stops"])>100: raise HTTPException(400,"A trip can have at most 100 stops")
+        t["stops"]=sorted(combined["stops"],key=lambda s:s["at"])
+        t["reminders"]=combined["reminders"]
         t["status"]="Active"
-        t["alerts"].append("Itinerary updated")
+        update_text="Itinerary updated"
     elif op=="delay":
         if not value.isascii() or not value.isdigit() or not 0<int(value)<=1440: raise HTTPException(400,"Enter 1–1440 minutes")
         future=[s for s in t["stops"] if s["at"]>time.time()]
@@ -236,8 +302,8 @@ def change(t,op,value,b,u):
         for s in future:
             s["at"]+=int(value)*60
             s["end"]+=int(value)*60
-        t["alerts"].append(f"Schedule delayed by {value} minutes")
-    elif op=="announce": t["alerts"].append(value)
+        update_text=f"Schedule delayed by {value} minutes"
+    elif op=="announce": update_text=value
     elif op=="help":
         req=dict(name=u["name"],phone=t["people"][uid].get("phone",""),opened=int(time.time()),status="Open")
         loc=b.get("location")
@@ -271,12 +337,17 @@ def change(t,op,value,b,u):
         try: t["metrics"]["coordination"]={k:max(0,int(b[k])) for k in ("before","after")}
         except (ValueError,TypeError,KeyError): raise HTTPException(400,"Enter minutes as whole numbers")
     elif op=="voice":
-        t["metrics"]["voice"].append(dict(user=uid,transcript=value,language=b.get("language"),intent=b.get("intent"),at=int(time.time())))
+        append_recent(t["metrics"]["voice"],dict(user=uid,language=b.get("language"),intent=b.get("intent"),at=int(time.time())))
     elif op=="conversation":
         t["conversations"][uid]={"languages":str(b.get("languages","")),"expires":int(time.time())+300 if value=="start" else 0}
-    if op in {"approve","delay","announce"}:
-        t.setdefault("updates",[]).append(dict(ready_after=time.time()+65 if AI_PROVIDER=="ollama" else 0,index=len(t["alerts"]),text=t["alerts"][-1],recipients=list(t["people"]),delivered=[],at=int(time.time())))
-    if op in {"approve","delay","status","assign"}: t["history"].append(dict(by=uid,action=op,description=value,at=int(time.time())))
+    if update_text is not None:
+        index=t.get("next_update_index",0)+1
+        t["next_update_index"]=index
+        append_recent(t["alerts"],update_text)
+        append_recent(t.setdefault("updates",[]),dict(
+            ready_after=0,index=index,text=update_text,recipients=list(t["people"]),delivered=[],at=int(time.time())))
+    if op in {"approve","delay","status","assign"}:
+        append_recent(t["history"],dict(by=uid,action=op,description=value,at=int(time.time())))
 
 
 @app.post("/api/action")
@@ -311,21 +382,6 @@ async def action(b:dict,user=Depends(identity)):
     except Exception:
         execute("ROLLBACK")
         raise
-    if AI_PROVIDER == "ollama" and op in ("approve","delay","announce") and t.get("updates"):
-        event = t["updates"][-1]
-        targets = {t["people"][uid].get("language","en") for uid in event["recipients"]} - {"en"}
-        async def prepare(target):
-            try:
-                return target, await asyncio.to_thread(cached_announcement, t["code"], event["index"], event["text"], target)
-            except HTTPException:
-                return target, event["text"]
-        translations = dict(await asyncio.gather(*(prepare(target) for target in targets)))
-        t = get(t["code"])
-        for update in t["updates"]:
-            if update["index"] == event["index"]:
-                update["ready_after"] = 0
-                update["translations"] = translations
-        save(t)
     await publish(t)
     return visible(t,user)
 
@@ -349,19 +405,23 @@ def trip_question(body:dict, user=Depends(identity)):
     if not trip or not allowed(trip, user):
         raise HTTPException(403, "Trip unavailable")
     stops = [s for s in trip["stops"] if s["status"] in ("Current", "Upcoming", "Scheduled")]
-    if AI_PROVIDER != "ollama" or not stops:
+    if not nlu_available() or not stops:
         raise HTTPException(503, "Trip detail unavailable")
-    result = ollama_chat("Classify the question. Choose place, time, instructions, or unavailable. "
-                         "You are labeling a question, not answering it. Where do I meet the group means place. When do we leave means time. What should I do there means instructions. Use unavailable for unrelated questions.",
-                         str(body.get("q",""))[:2000], {"type":"string","enum":["place","time","instructions","unavailable"]}, 64)
-    if result not in ("place","time","instructions"):
+    instruction = ("Classify the question. Choose place, time, instructions, or unavailable. "
+                   "You are labeling a question, not answering it. Where do I meet the group means place. "
+                   "When do we leave means time. What should I do there means instructions. "
+                   "Use unavailable for unrelated questions.")
+    question=str(body.get("q",""))[:2000]
+    result=gemini_json(instruction+" Return a JSON object with a field property.",question)
+    if not isinstance(result,dict) or result.get("field") not in ("place","time","instructions"):
         return {"available":False}
+    result=result["field"]
     stop = stops[0]
     return {"available":True, "field":result, "value":stop.get("at" if result=="time" else result)}
 
 
 cached_announcement = lru_cache(maxsize=512)(
-    lambda code, revision, text, target: ollama_translate(text, "en", target))
+    lambda code, revision, text, target: gemini_translate(text, "en", target))
 
 
 @app.post("/api/translate")
@@ -369,20 +429,12 @@ def translate(body:dict,user=Depends(identity)):
     if body.get("source") not in LANGS or body.get("target") not in LANGS or not isinstance(body.get("q"),str) or not 0<len(body["q"])<=2000: raise HTTPException(400,"Check the language and phrase")
     if body["source"] == body["target"]:
         return body["q"]
-    if AI_PROVIDER == "ollama":
-        index = body.get("announcement")
-        if type(index) is int and user["role"] == "tourist" and body["source"] == "en":
-            trip = get(user["code"])
-            if trip and 0 < index <= len(trip["alerts"]) and trip["alerts"][index-1] == body["q"]:
-                return cached_announcement(trip["code"], index, body["q"], body["target"])
-        return ollama_translate(body["q"], body["source"], body["target"])
-    key=os.getenv("TRANSLATION_API_KEY")
-    if not key: raise HTTPException(503,"Translation key not set")
-    payload=json.dumps({k:body[k] for k in ("q","source","target")} | {"format":"text"}).encode()
-    request=urllib.request.Request("https://translation.googleapis.com/language/translate/v2",data=payload,headers={"Content-Type":"application/json","X-Goog-Api-Key":key})
-    try:
-        with urllib.request.urlopen(request,timeout=10) as result:
-            return html.unescape(json.load(result)["data"]["translations"][0]["translatedText"])
-    except (OSError,ValueError,KeyError,IndexError): raise HTTPException(503,"Translation unavailable")
+    index = body.get("announcement")
+    if type(index) is int and user["role"] == "tourist" and body["source"] == "en":
+        trip = get(user["code"])
+        event=next((event for event in trip.get("updates",[]) if event["index"]==index),None) if trip else None
+        if event and event["text"]==body["q"]:
+            return cached_announcement(trip["code"], index, body["q"], body["target"])
+    return gemini_translate(body["q"], body["source"], body["target"])
 
 app.mount("/",StaticFiles(directory="static",html=True))

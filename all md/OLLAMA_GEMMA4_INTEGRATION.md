@@ -1,4 +1,9 @@
-# Gemma 4 integration with hosted Ollama
+# Deprecated: Gemma 4 integration with hosted Ollama
+
+This deployment guide is obsolete. Wisper now uses Gemini exclusively for
+AI-backed features. Configure `GEMINI_API_KEY` and `GEMINI_MODEL` as described
+in `INSTALLATION.md`; no Ollama endpoint is used by the app. The remaining
+instructions are retained only as historical reference.
 
 This guide covers the Wisper travel coordination app. The first milestone is to run command interpretation and translation through your hosted Gemma model. Later milestones extend Gemma to trip planning, trip questions, announcements, and voice. The settings and code changes below are a plan. The current app still uses its existing providers.
 

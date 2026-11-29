@@ -1,10 +1,71 @@
 const h = React.createElement, { useState, useEffect, useRef } = React;
 const languages = { en: 'English', hi: 'हिन्दी', pa: 'ਪੰਜਾਬੀ', ta: 'தமிழ்', te: 'తెలుగు', kn: 'ಕನ್ನಡ', mr: 'मराठी', bn: 'বাংলা' };
 const roles = { agency: ['Travel agency', 'Create trips and assign guides.'], guide: ['Guide', 'Plan stops and update your group.'], tourist: ['Tourist', 'Find your group and your next stop.'] };
+const hindiLabels = {
+    'Talk to Wisper':'Wisper से बात करें',
+    'Agency password or personal key':'एजेंसी पासवर्ड या निजी कुंजी',
+    'Joining code or personal key':'जॉइनिंग कोड या निजी कुंजी',
+    'Register as a new ':'नए रूप में पंजीकरण करें: ',
+    'Continue to dashboard':'डैशबोर्ड पर जाएँ',
+    'Travel together.':'साथ मिलकर यात्रा करें', 'Travel agency':'यात्रा एजेंसी',
+    'Create trips and assign guides.':'यात्राएँ बनाएँ और गाइड नियुक्त करें।', 'Guide':'गाइड',
+    'Plan stops and update your group.':'पड़ाव बनाएँ और समूह को जानकारी दें।', 'Tourist':'यात्री',
+    'travel agency':'यात्रा एजेंसी', 'guide':'गाइड', 'tourist':'यात्री',
+    'Find your group and your next stop.':'अपने समूह और अगले पड़ाव की जानकारी देखें।',
+    'Your language':'आपकी भाषा', 'Say your language':'अपनी भाषा बोलें',
+    'Open dashboard':'डैशबोर्ड खोलें', 'Switch dashboard':'डैशबोर्ड बदलें',
+    'Use typed requests':'लिखकर अनुरोध करें', 'Hide typed requests':'लिखित अनुरोध छिपाएँ',
+    'Send typed request':'अनुरोध भेजें', 'Type a request':'अनुरोध लिखें',
+    'Create a trip':'यात्रा बनाएँ', 'Trip name':'यात्रा का नाम', 'Destination':'गंतव्य',
+    'Start date':'शुरू होने की तारीख', 'End date':'समाप्ति की तारीख', 'Guide name':'गाइड का नाम',
+    'Guide phone':'गाइड का फ़ोन', 'Assign guide':'गाइड नियुक्त करें', 'Guide roster':'गाइड सूची',
+    'Trip ':'यात्रा ', 'Guide access and assignment':'गाइड प्रवेश और नियुक्ति',
+    'Guide code':'गाइड कोड', 'Tourist code':'यात्री कोड', 'Copy':'कॉपी करें',
+    'Add a scheduled stop':'निर्धारित पड़ाव जोड़ें', 'Meeting point':'मिलने की जगह',
+    'Time':'समय', 'Review stop':'पड़ाव जाँचें', 'Group announcement':'समूह सूचना',
+    'Send announcement':'सूचना भेजें', 'Current activity':'वर्तमान गतिविधि',
+    'Next meeting':'अगली मुलाक़ात', 'Directions':'दिशा-निर्देश', 'Itinerary':'यात्रा कार्यक्रम',
+    'Upcoming':'आगामी', 'Current':'वर्तमान', 'Active':'सक्रिय', 'Planning':'नियोजन',
+    'Completed':'पूरा हुआ', 'Cancelled':'रद्द',
+    'Log attendance':'उपस्थिति दर्ज करें', 'on time':'समय पर', 'late':'देर से', 'missed':'अनुपस्थित',
+    'Group updates':'समूह की जानकारी', 'Group status':'समूह की स्थिति',
+    'Trip feedback':'यात्रा पर प्रतिक्रिया', 'Was Wisper helpful on this trip?':'क्या Wisper इस यात्रा में उपयोगी रहा?',
+    'Yes':'हाँ', 'No':'नहीं', 'Save comparison':'तुलना सहेजें',
+    'Enable background notifications':'बैकग्राउंड सूचनाएँ चालू करें',
+    'Background notifications enabled':'बैकग्राउंड सूचनाएँ चालू हैं',
+    'Background notifications are not configured.':'बैकग्राउंड सूचनाएँ सेट नहीं हैं।',
+    'Help':'मदद', 'Guide contact':'गाइड से संपर्क', 'Group status':'समूह की स्थिति',
+    'Active trip':'सक्रिय यात्रा', 'Choose or enter guide':'गाइड चुनें या नाम लिखें',
+    'Agency name':'एजेंसी का नाम', 'Your name':'आपका नाम', 'Phone for guide (optional)':'गाइड का फ़ोन (वैकल्पिक)',
+    'Guide invitation code':'गाइड आमंत्रण कोड', 'Trip invitation code':'यात्रा आमंत्रण कोड',
+    'Register':'पंजीकरण करें', 'Save your personal sign-in key':'अपनी निजी साइन-इन कुंजी सुरक्षित रखें',
+    'Registration complete.':'पंजीकरण पूरा हुआ।', 'Group travel':'समूह यात्रा',
+    'Offline · saved itinerary':'ऑफ़लाइन · सहेजा गया यात्रा कार्यक्रम',
+    'Itinerary updated':'यात्रा कार्यक्रम अपडेट हुआ',
+    'No travellers yet':'अभी कोई यात्री नहीं',
+    'Download trip export':'यात्रा डेटा डाउनलोड करें',
+    'Planning estimates (simulated) · 45-minute visit, 30-minute transit, visiting hours 08:00–18:00.':
+        'योजना अनुमान · 45 मिनट का भ्रमण, 30 मिनट का सफ़र, समय 08:00–18:00।',
+    'Enter your agency password or access code.':'एजेंसी पासवर्ड या प्रवेश कोड दर्ज करें।',
+    'Enter your name to join this trip.':'इस यात्रा में शामिल होने के लिए अपना नाम दर्ज करें।',
+    'Tap the microphone for each answer. Say your access code or say register. For a mixed-case key, say spell and use capital, dash, or underscore.':
+        'हर उत्तर के लिए माइक्रोफ़ोन दबाएँ। अपना प्रवेश कोड बोलें या पंजीकरण कहें। बड़े अक्षर वाले कोड के लिए अक्षर, बड़ा, डैश या अंडरस्कोर बोलें।',
+    'Tap the microphone and choose a role by saying agency, guide, or tourist.':
+        'माइक्रोफ़ोन दबाकर एजेंसी, गाइड या यात्री कहें।',
+    'Sample access':'उदाहरण प्रवेश', 'Planning settings':'योजना सेटिंग',
+    'Day starts ':'दिन की शुरुआत ', 'Two-way translation':'दो-तरफ़ा अनुवाद',
+    'Speak ':'बोलें ', 'End conversation':'बातचीत समाप्त करें',
+    'Start conversation':'बातचीत शुरू करें', 'Translate into':'इस भाषा में अनुवाद',
+    'Translate and listen':'अनुवाद करें और सुनें', 'Switch speakers':'वक्ता बदलें',
+    'Offline phrasebook (simulated)':'ऑफ़लाइन वाक्य-पुस्तिका (सिम्युलेटेड)',
+    'Call traveller':'यात्री को कॉल करें', 'View shared location':'साझा स्थान देखें',
+    'Mark resolved':'समस्या हल चिह्नित करें', 'Your help request':'आपका सहायता अनुरोध',
+    'Revoke location sharing':'स्थान साझा करना बंद करें', 'Open':'खुला'
+};
 const macShortcut = /Mac/.test(navigator.userAgentData?.platform || navigator.platform || '');
 const shortcutLabel = macShortcut ? 'Control + Option + W' : 'Ctrl + Alt + W';
 const button = (label, fn, props = {}) => h('button', { type: 'button', onClick: fn, ...props }, label);
-const field = (name, label, type = 'text') => h('input', { key: name, name, type, placeholder: label, 'aria-label': label, required: true, maxLength: 500 }
+const field = (name, label, type = 'text', required = true) => h('input', { key: name, name, type, placeholder: label, 'aria-label': label, required, maxLength: 500 }
 );
 const selectLanguage = (value, label, onChange) => h('label', null,
     label,
@@ -55,15 +116,20 @@ function App() {
     const [manual, setManual] = useState(false);
     const recognition = useRef(null), receipts = useRef(new Set()), previousAlerts = useRef(null);
     const trip = trips.find(t => t.code === code) || trips[0], next = trip?.stops.find(s => s.kind === 'Meeting Point' && s.at * 1000 > now) || trip?.stops.find(s => s.at * 1000 > now), words = phrases[lang];
-    const date = n => new Date(n * 1000).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' });
+    const label = value => lang === 'hi' ? hindiLabels[value] || value : value;
+    const dateLocale = lang === 'en' ? 'en-IN' : lang + '-IN';
+    const date = n => new Intl.DateTimeFormat(dateLocale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(n * 1000));
+    const time = n => new Intl.DateTimeFormat(dateLocale, { hour: '2-digit', minute: '2-digit' }).format(new Date(n * 1000));
+    const dateOnly = value => value ? new Intl.DateTimeFormat(dateLocale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(value + 'T12:00:00Z')) : '';
+    const tripLabel = t => [t.name, t.destination, [dateOnly(t.start), dateOnly(t.end)].filter(Boolean).join(' – '), label(t.status)].filter(Boolean).join(' · ');
     async function speak(text, language = lang) {
         status(text); if(config.tts && account) {
             try {
                 const audio = await api('speech', account.token, { mode: 'speak', language, text });
-                await new Audio('data:audio/mpeg;base64,' + audio).play();
+                await new Audio('data:audio/wav;base64,' + audio).play();
                 return;
             }
-            catch { }
+            catch(e) { status('Gemini speech unavailable: ' + e.message); return; }
         } if(window.speechSynthesis) {
             const u = new SpeechSynthesisUtterance(text);
             u.lang = language + '-IN';
@@ -75,6 +141,7 @@ function App() {
         () => { localStorage.removeItem('trips'); fetch('/api/config').then(r => r.json()).then(setConfig).catch(() => { }); navigator.serviceWorker?.register('/sw.js'); const tick = setInterval(() => setNow(Date.now()), 10000); return () => clearInterval(tick); },
         []
     );
+    useEffect(() => { document.documentElement.lang = lang; }, [lang]);
     useEffect(
         () => {
             if(!account)
@@ -117,6 +184,16 @@ function App() {
         [account]
     );
     async function login(data) {
+        if(!String(data.key || '').trim()) {
+            status(label('Enter your agency password or access code.'));
+            document.querySelector('input[name=key]')?.focus();
+            return false;
+        }
+        if(role === 'tourist' && !String(data.name || '').trim()) {
+            status(label('Enter your name to join this trip.'));
+            document.querySelector('input[name=name]')?.focus();
+            return false;
+        }
         try {
             const resumeKey = 'wisper-member/' + String(data.key).trim().toUpperCase() + '/' + String(data.name).trim();
             const { token, resume } = await api(
@@ -236,7 +313,7 @@ function App() {
             if(!idx || offline)
                 return;
             let cancelled = false;
-            const text = trip.alerts[idx - 1], local = trip.localized_updates?.[idx] || localizedAlert(text, lang);
+            const text = trip.update_texts?.[idx] || trip.alerts[idx - 1], local = trip.localized_updates?.[idx] || label(localizedAlert(text, lang));
             async function announce() {
                 let result = local;
                 if(lang !== 'en' && text === local) {
@@ -526,7 +603,7 @@ function App() {
                 fields:e.select ? [{name:'value',type:'text',required:true}] : e.edit ? [{name:'value',type:e.edit.type,required:true}] : e.inputs?.map(v => ({name:v.name, required:v.required, type:v.type})),
                 options:e.select ? [...e.select.options].map(o => o.textContent) : undefined}));
             if(trip && role !== 'agency') choices.push({id:'travel',label:'Plan itinerary, delay, translate or ask trip question'});
-            if(config.assistant === false && trip && role !== 'agency') return await request(text);
+            if(!config.assistant && trip && role !== 'agency') return await request(text);
             const r = await api('assistant', session, {text, choices, language:lang, today:localDateTime(Date.now()/1000).slice(0,10), draft:prior?.data});
             if(!valid()) return;
             if(r.action === 'travel' && trip && role !== 'agency') {
@@ -662,16 +739,16 @@ function App() {
         return () => window.removeEventListener('keydown', shortcut);
     });
     const cards = !role && h('div', { className: 'roles' },
-        ...Object.entries(roles).map(([id, [label, description]]) => button(
-            h(React.Fragment, null, h('b', null, label + ' ↗'), description),
+        ...Object.entries(roles).map(([id, [roleTitle, description]]) => button(
+            h(React.Fragment, null, h('b', null, label(roleTitle) + ' ↗'), label(description)),
             () => beginAccess(id),
             { className: 'role', key: id }
         ))
     );
     const entry = role && !account && h('section', null,
-        selectLanguage(lang, 'Your language', changeLang),
+        selectLanguage(lang, label('Your language'), changeLang),
         role === 'tourist' && button(
-            'Say your language',
+            label('Say your language'),
             () => mic(text => {
                 const names = ['english', 'hindi', 'punjabi', 'tamil', 'telugu', 'kannada', 'marathi', 'bengali']; const id = Object.keys(languages).find((k, i) => text.toLowerCase().includes(names[i]) || text.includes(languages[k])); if(id)
                     changeLang(id);
@@ -682,44 +759,46 @@ function App() {
         form(
             [field(
                 'key',
-                role === 'agency' ? 'Agency password or personal key' : 'Joining code or personal key',
-                role === 'agency' ? 'password' : 'text'
+                label(role === 'agency' ? 'Agency password or personal key' : 'Joining code or personal key'),
+                role === 'agency' ? 'password' : 'text', false
             ), ...(role === 'tourist' ? [h('input', {name:'name', key:'name', placeholder:'Your name (for trip code)', 'aria-label':'Your name (for trip code)'}), h('input', { key: 'phone', name: 'phone', type: 'tel', placeholder: 'Phone for guide (optional)', 'aria-label': 'Phone for guide (optional)' }
             )] : [])],
-            'Open dashboard',
+            label('Open dashboard'),
             login
         ),
-        h('details', {'data-registration':''}, h('summary', null, 'Register as a new ' + roles[role][0].toLowerCase()),
-            form([field('name', role === 'agency' ? 'Agency name' : 'Your name'),
-                ...(role === 'agency' ? [] : [field('key', role === 'guide' ? 'Guide invitation code' : 'Trip invitation code')])],
-                'Register', async data => {
+        h('details', {'data-registration':''}, h('summary', null, label('Register as a new ') + label(roles[role][0].toLowerCase())),
+            form([field('name', label(role === 'agency' ? 'Agency name' : 'Your name')),
+                ...(role === 'agency' ? [] : [field('key', label(role === 'guide' ? 'Guide invitation code' : 'Trip invitation code'))])],
+                label('Register'), async data => {
                     try {
                         const result = await api('register', '', {role, ...data, language:lang});
                         setRegistrationKey(result.key);
                         status('Registration complete.');
                     } catch (e) { status(e.message); }
                 }),
-            registrationKey && h('div', null, h('p', null, 'Save your personal sign-in key'), h('code', null, registrationKey),
-                button('Continue to dashboard', () => login({key:registrationKey})))),
-        demo && h('p', null, 'Sample access · ' + ({ agency: 'demo', guide: 'GUIDE-JAIPUR', tourist: 'JAIPUR' }[role]))
+            registrationKey && h('div', null,
+                h('p', null, label('Save your personal sign-in key'), h('code', null, registrationKey)),
+                button(label('Continue to dashboard'), () => login({key:registrationKey}))
+            )),
+        demo && h('p', null, label('Sample access') + ' · ' + ({ agency: 'demo', guide: 'GUIDE-JAIPUR', tourist: 'JAIPUR' }[role]))
     );
     const guides = Array.from(new Set(trips.map(t => t.guide))).sort();
     const agency = role === 'agency' && h('section', null,
 
         h('details', { open: !trips.length || undefined },
 
-            h('summary', null, 'Create a trip'),
+            h('summary', null, label('Create a trip')),
 
             form(
                 [
-                    field('name', 'Trip name'), field('destination', 'Destination'),
-                    h('label', { key: 'start' }, 'Start date', field('start', 'Start date', 'date')),
-                    h('label', { key: 'end' }, 'End date', field('end', 'End date', 'date')),
-                    h('input', { key: 'guide', name: 'guide', list: 'guide-roster', placeholder: 'Choose or enter guide', required: true, 'aria-label': 'Guide name' }
+                    field('name', label('Trip name')), field('destination', label('Destination')),
+                    h('label', { key: 'start' }, label('Start date'), field('start', label('Start date'), 'date')),
+                    h('label', { key: 'end' }, label('End date'), field('end', label('End date'), 'date')),
+                    h('input', { key: 'guide', name: 'guide', list: 'guide-roster', placeholder: label('Choose or enter guide'), required: true, 'aria-label': label('Guide name') }
                     ),
-                    field('contact', 'Guide phone', 'tel')
+                    field('contact', label('Guide phone'), 'tel')
                 ],
-                'Create trip',
+                label('Create a trip'),
                 f => act('create', f.name, f)
             )
 
@@ -728,152 +807,152 @@ function App() {
         h('datalist', { id: 'guide-roster' }, ...guides.map(name => h('option', { key: name, value: name }))),
 
         h('details', null,
-            h('summary', null, 'Guide roster'),
+            h('summary', null, label('Guide roster')),
             ...guides.map(name => h('article', { key: name },
 
                 h('b', null, name),
-                h('div', null, trips.filter(t => t.guide === name).map(t => t.name).join(' · '))
+                h('div', null, trips.filter(t => t.guide === name).map(tripLabel).join(' · '))
             ))
         ),
 
         trip && h('label', null,
-            'Trip ',
-            h('select', { 'aria-label': 'Active trip', value: trip.code, onChange: e => setCode(e.target.value) },
+            label('Trip '),
+            h('select', { 'aria-label': label('Active trip'), value: trip.code, onChange: e => setCode(e.target.value) },
 
-                ...trips.map(t => h('option', { key: t.code, value: t.code }, t.name + ' · ' + t.status))
+                ...trips.map(t => h('option', { key: t.code, value: t.code }, tripLabel(t)))
             )
         )
 
     );
     const voice = trip && role !== 'agency' && h('section', null,
-        role === 'guide' && h('details', null, h('summary', null, 'Planning settings'), h('label', null,
-            'Day starts ',
-            h('input', { type: 'time', value: dayStart, onChange: e => setDayStart(e.target.value || '09:00') })
-        )),
+        role === 'guide' && h('details', null,
+            h('summary', null, label('Planning settings')),
+            h('label', null, label('Day starts '),
+                h('input', { type: 'time', value: dayStart, onChange: e => setDayStart(e.target.value || '09:00') })
+            )
+        ),
         plan && h(Draft, { plan, setPlan, approve }),
         h('details', null,
-            h('summary', null, 'Two-way translation'),
+            h('summary', null, label('Two-way translation')),
             conversation ? h('div', null,
-                button('Speak ' + languages[lang], () => conversationTurn(lang, target)),
-                button('Speak ' + languages[target], () => conversationTurn(target, lang)),
+                button(label('Speak ') + languages[lang], () => conversationTurn(lang, target)),
+                button(label('Speak ') + languages[target], () => conversationTurn(target, lang)),
                 button(
-                    'End conversation',
+                    label('End conversation'),
                     () => { clearTimeout(idle.current); setConversation(false); act('conversation', 'end'); }
                 )
             ) : button(
-                'Start conversation',
+                label('Start conversation'),
                 () => { setConversation(true); act('conversation', 'start', { languages: lang + ' / ' + target }); idle.current = setTimeout(() => setConversation(false), 300000); }
             ),
-            selectLanguage(target, 'Translate into', setTarget),
-            button('Translate and listen', translate),
-            button('Switch speakers', () => { changeLang(target); setTarget(lang); setCmd(''); }),
-            h('p', null, 'Offline phrasebook (simulated)'),
+            selectLanguage(target, label('Translate into'), setTarget),
+            button(label('Translate and listen'), translate),
+            button(label('Switch speakers'), () => { changeLang(target); setTarget(lang); setCmd(''); }),
+            h('p', null, label('Offline phrasebook (simulated)')),
             ...words.slice(0, 4).map(p => button(p, () => setCmd(p), { key: p }))
         )
     );
     const staff = trip && role !== 'tourist' && h('section', null,
-        h('h2', null, 'Group status'),
-        h('p', null, trip.members.join(', ') || 'No travellers yet'),
+        h('h2', null, label('Group status')),
+        h('p', null, trip.members.join(', ') || label('No travellers yet')),
         ...Object.entries(trip.help_requests || {}).sort((a, b) => a[1].status.localeCompare(b[1].status)).map(([id, r]) => h('article', { key: id },
-            h('b', null, r.name + ' · ' + r.status),
+            h('b', null, r.name + ' · ' + label(r.status)),
             h('p', null, date(r.opened)),
-            r.phone && h('a', { href: 'tel:' + r.phone.replace(/[^+0-9]/g, '') }, 'Call traveller'),
+            r.phone && h('a', { href: 'tel:' + r.phone.replace(/[^+0-9]/g, '') }, label('Call traveller')),
             r.location && h('a', { href: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(r.location.join(',')), target: '_blank', rel: 'noreferrer' },
-                'View shared location'
+                label('View shared location')
             ),
-            r.status === 'Open' && button('Mark resolved', () => act('resolve', id))
+            r.status === 'Open' && button(label('Mark resolved'), () => act('resolve', id))
         )),
         ...Object.entries(trip.receipts || {}).map(([name, value]) => h('article', { key: name }, (value.name || name) + ' received · ' + (value.message || value)))
     );
     return h(React.Fragment, null,
-        h('header', null, h('strong', null, 'Wisper'), role ? button('Switch dashboard', leave) : 'Group travel'),
-        h('h1', null, roles[role]?.[0] || 'Travel together.'),
-        !role && h('p', null, 'Tap Talk to Wisper and say agency, guide, or tourist.'),
-        button(listening ? 'Stop listening' : 'Talk to Wisper · ' + shortcutLabel, wake,
+        h('header', null, h('strong', null, 'Wisper'), role ? button(label('Switch dashboard'), leave) : label('Group travel')),
+        h('h1', null, label(roles[role]?.[0] || 'Travel together.')),
+        !role && h('p', null, label('Tap the microphone and choose a role by saying agency, guide, or tourist.')),
+        button(listening ? 'Stop listening' : label('Talk to Wisper') + ' · ' + shortcutLabel, wake,
             {className:'mic', 'aria-pressed':listening, 'aria-keyshortcuts':'Control+Alt+W',
                 'data-assistant-trip':trip?.code || '', 'data-voice-ignore':''}),
-        role && !account && h('p', null, 'Tap the microphone for each answer. Say your access code or say register. For a mixed-case key, say spell and use capital, dash, or underscore.'),
+        role && !account && h('p', null, label('Tap the microphone for each answer. Say your access code or say register. For a mixed-case key, say spell and use capital, dash, or underscore.')),
         cards,
         entry,
         banner && h('aside', { className: 'banner' }, banner),
         h('div', { role: 'status', 'aria-live': 'polite' }, message),
         account && h(React.Fragment, null,
-            offline && h('p', null, 'Offline · saved itinerary'),
-            selectLanguage(lang, 'Your language', changeLang),
-            button(manual ? 'Hide typed requests' : 'Use typed requests', () => setManual(!manual),
+            offline && h('p', null, label('Offline · saved itinerary')),
+            selectLanguage(lang, label('Your language'), changeLang),
+            button(label(manual ? 'Hide typed requests' : 'Use typed requests'), () => setManual(!manual),
                 {'aria-expanded':manual, 'data-voice-ignore':''}),
             manual && h('form', {'data-voice-ignore':'', onSubmit: e => { e.preventDefault(); voiceTask(cmd); }},
             h('input', {value:cmd, onChange:e => setCmd(e.target.value), 'aria-label':'Voice request',
-                placeholder:'Type a request', required:true, maxLength:2000}),
-            h('button', null, 'Send typed request')),
+                placeholder:label('Type a request'), required:true, maxLength:2000}),
+            h('button', null, label('Send typed request'))),
             agency,
             trip && h('section', null,
                 h('h2', null, trip.name),
-                h('p', null, [trip.destination, trip.status, trip.start, trip.end].filter(Boolean).join(' · ')),
-                h('p', null, 'Guide · ' + trip.guide),
+                h('p', null, [trip.destination, label(trip.status), [dateOnly(trip.start), dateOnly(trip.end)].filter(Boolean).join(' – ')].filter(Boolean).join(' · ')),
+                h('p', null, label('Guide') + ' · ' + trip.guide),
                 role !== 'tourist' && h('p', null,
-                    'Tourist code · ' + trip.code,
+                    label('Tourist code') + ' · ' + trip.code,
                     button(
-                        'Copy',
+                        label('Copy'),
                         () => navigator.clipboard.writeText(trip.code).then(() => status('Code copied')).catch(() => status(trip.code))
                     )
                 ),
                 role === 'agency' && h('details', null,
-                    h('summary', null, 'Guide access and assignment'),
-                    h('p', null, 'Guide code · ' + trip.guide_code),
+                    h('summary', null, label('Guide access and assignment')),
+                    h('p', null, label('Guide code') + ' · ' + trip.guide_code),
                     form(
-                        [field('guide', 'Guide name'), field('contact', 'Guide phone', 'tel')],
-                        'Assign guide',
+                        [field('guide', label('Guide name')), field('contact', label('Guide phone'), 'tel')],
+                        label('Assign guide'),
                         f => act('assign', f.guide, f)
                     )
                 ),
                 voice,
                 current && h('article', null,
-                    h('small', null, 'Current activity'),
+                    h('small', null, label('Current activity')),
                     h('h2', null, current.place),
                     current.instructions
                 ),
-                h('h2', null, 'Next meeting'),
+                h('h2', null, label('Next meeting')),
                 next && h('a', { href: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(next.place + ' ' + trip.destination), target: '_blank', rel: 'noreferrer' },
-                    'Directions'
+                    label('Directions')
                 ),
                 h('p', null, next ? next.place + ' · ' + date(next.at) : words[8]),
                 role === 'guide' && h('section', null,
-                    h('h2', null, 'Add a scheduled stop'),
+                    h('h2', null, label('Add a scheduled stop')),
                     form(
-                        [field('place', 'Meeting point'), field('at', 'Time', 'datetime-local')],
-                        'Review stop',
+                        [field('place', label('Meeting point')), field('at', label('Time'), 'datetime-local')],
+                        label('Review stop'),
                         f => setPlan({ items: [{ place: f.place, at: new Date(f.at).getTime() / 1000, minutes: 45, instructions: '' }] })
                     ),
-                    form([field('message', 'Group announcement')], 'Send announcement', f => act('announce', f.message))
+                    form([field('message', label('Group announcement'))], label('Send announcement'), f => act('announce', f.message))
                 ),
-                h('h2', null, 'Itinerary'),
-                ...trip.stops.map((s, i) => h('article', { key: i },
+                h('h2', null, label('Itinerary')),
+                ...trip.stops.map(s => h('article', { key: s.id },
                     h('small', null,
-                        date(s.at) + ' – ' + new Date(s.end * 1000).toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' }) + ' · ' + s.status
+                        date(s.at) + ' – ' + time(s.end) + ' · ' + label(s.status)
                     ),
                     h('div', null, s.place),
                     h('p', null, s.instructions),
                     role === 'tourist' && s.status !== 'Upcoming' && h('details', null,
-                        h('summary', null, 'Log attendance'),
-                        ...['on time', 'late', 'missed'].map(v => button(v, () => act('attendance', v, { stop: s.id }), { key: v }))
+                        h('summary', null, label('Log attendance')),
+                        ...['on time', 'late', 'missed'].map(v => button(label(v), () => act('attendance', v, { stop: s.id }), { key: v }))
                     )
                 )),
-                h('p', null,
-                    'Planning estimates (simulated) · 45-minute visit, 30-minute transit, visiting hours 08:00–18:00.'
-                ),
-                h('h2', null, 'Group updates'),
-                ...trip.alerts.slice(-5).reverse().map((a, i) => h('article', { key: i }, localizedAlert(a, lang))),
+                h('p', null, label('Planning estimates (simulated) · 45-minute visit, 30-minute transit, visiting hours 08:00–18:00.')),
+                h('h2', null, label('Group updates')),
+                ...trip.alerts.slice(-5).reverse().map((a, i) => h('article', { key: i }, label(localizedAlert(a, lang)))),
                 staff,
                 role === 'tourist' && trip.my_help && h('article', null,
-                    'Your help request · ' + trip.my_help.status,
-                    trip.my_help.location && button('Revoke location sharing', () => act('revoke', 'remove location'))
+                    label('Your help request') + ' · ' + label(trip.my_help.status),
+                    trip.my_help.location && button(label('Revoke location sharing'), () => act('revoke', 'remove location'))
                 ),
                 role !== 'agency' && h('details', null,
-                    h('summary', null, 'Trip feedback'),
-                    h('p', null, 'Was Wisper helpful on this trip?'),
-                    button('Yes', () => act('feedback', 'positive')),
-                    button('No', () => act('feedback', 'negative')),
+                    h('summary', null, label('Trip feedback')),
+                    h('p', null, label('Was Wisper helpful on this trip?')),
+                    button(label('Yes'), () => act('feedback', 'positive')),
+                    button(label('No'), () => act('feedback', 'negative')),
                     role === 'guide' && form(
                         [field('before', 'Coordination minutes before', 'number'), field('after', 'Coordination minutes now', 'number')],
                         'Save comparison',
@@ -881,11 +960,11 @@ function App() {
                     )
                 ),
                 role === 'agency' && h('details', null,
-                    h('summary', null, 'Trip management'),
+                    h('summary', null, label('Trip management')),
                     ...['Planning', 'Active', 'Completed', 'Cancelled'].map(v => button(v, () => act('status', v), { key: v })),
-                    h('h3', null, 'Changes'),
+                    h('h3', null, label('Changes')),
                     ...trip.history.slice(-8).reverse().map((v, i) => h('article', { key: i }, date(v.at) + ' · ' + v.action + ' · ' + v.description)),
-                    h('h3', null, 'Trip measures'),
+                    h('h3', null, label('Trip measures')),
                     Object.entries(trip.metrics).map(([label, v]) => h('article', { key: label }, label + ' · ' + v)),
                     button(
                         'Download trip export',
@@ -896,18 +975,20 @@ function App() {
                     'Guide contact · ',
                     h('a', { href: 'tel:' + trip.contact.replace(/[^+0-9]/g, '') }, trip.contact)
                 ),
-                role !== 'agency' && button(
-                    'Enable background notifications',
+                role !== 'agency' && (config.push ? button(
+                    label(trip.notifications_enabled ? 'Background notifications enabled' : 'Enable background notifications'),
                     async () => {
                         try {
-                            await act('subscribe', 'push', { subscription: await enablePush(config.push) });
+                            const subscription = await enablePush(config.push);
+                            if(await act('subscribe', 'push', { subscription }))
+                                status(label('Background notifications enabled'));
                         }
                         catch(e) {
                             status(e.message);
                         }
                     }
-                ),
-                role === 'tourist' && button('Help', help, { className: 'help' })
+                ) : h('p', null, label('Background notifications are not configured.'))),
+                role === 'tourist' && button(label('Help'), help, { className: 'help' })
             )
         )
     );

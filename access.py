@@ -9,10 +9,14 @@ def authenticate(token):
     if not row:
         raise HTTPException(401, "Please sign in again")
     user = json.loads(row[0])
-    if user["role"] == "guide":
+    if user["role"] in {"guide", "tourist"}:
         trip = get(user["code"])
-        if not trip or trip["guide_code"] != user["credential"]:
+        if not trip:
+            raise HTTPException(401, "Trip access has ended")
+        if user["role"] == "guide" and trip["guide_code"] != user["credential"]:
             raise HTTPException(401, "Guide assignment has changed")
+        if user["role"] == "tourist" and trip["status"] == "Cancelled":
+            raise HTTPException(401, "Trip access has ended")
     return user
 
 
@@ -33,7 +37,9 @@ def visible(t, u):
     if u["role"] == "tourist":
         uid = u["id"]
         language = t["people"][uid].get("language","en")
+        data["notifications_enabled"] = bool(t["people"][uid].get("subscription"))
         data["localized_updates"] = {u["index"]:u["translations"][language] for u in t.get("updates",[]) if language in u.get("translations",{}) and uid in u["recipients"]}
+        data["update_texts"] = {u["index"]:u["text"] for u in t.get("updates",[]) if uid in u["recipients"]}
         data["pending_updates"]=[u["index"] for u in t.get("updates",[]) if u.get("ready_after",0)<=time.time() and uid in u["recipients"] and uid not in u["delivered"]]
         data["my_help"] = t["help_requests"].get(uid)
         data["reminders"] = [dict(r, delivered=uid in r["delivered"]) for r in t["reminders"] if uid in r["recipients"]]
@@ -43,6 +49,7 @@ def visible(t, u):
         return data
     data.update(members=t["members"],history=t["history"],receipts=t["receipts"],metrics=metrics(t))
     if u["role"] == "guide":
+        data["notifications_enabled"] = bool(t.get("guide_subscription"))
         data["help_requests"] = t["help_requests"]
     else:
         data["guide_code"] = t["guide_code"]

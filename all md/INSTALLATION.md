@@ -65,9 +65,9 @@ required (e.g. a hackathon submission).
 - Docker and Docker Compose installed
 - Git
 
-No API keys are required just to start the app. Any feature that needs a key
-(speech-to-text, translation, text-to-speech, maps/weather) shows a clear
-**"key not set"** message in its place rather than crashing.
+No API keys are required just to start the app. Gemini powers command
+interpretation, the assistant, speech input and output, translations, and
+itinerary reminders. Maps and weather use optional external providers.
 
 ### Run the workspace
 
@@ -79,7 +79,10 @@ docker compose up --build
 
 Open http://localhost:3001. The web container listens on 3000 internally.
 PostgreSQL stays on the Compose network. The named volume preserves trips across restarts.
-Set `HOST_PORT` to choose a different public port. Stop with `docker compose down`.
+The default host binding is localhost only. Set `HOST_PORT` to choose a different port.
+For network access, set `HOST_BIND=0.0.0.0` only after configuring `AGENCY_PASSWORD`
+or `AGENCY_ACCOUNTS`; startup refuses to expose demo credentials beyond localhost.
+Stop with `docker compose down`.
 
 For a local SQLite run with uv:
 
@@ -87,6 +90,8 @@ For a local SQLite run with uv:
 uv run --python 3.12 --with-requirements requirements.txt uvicorn server:app --port 3001
 ```
 
+With no agency password configured, the app runs its sample demo locally. A fresh
+database with agency credentials configured starts without sample trips.
 Use the default single application worker. It owns the scheduler and live WebSocket registry.
 Without DATABASE_URL the app uses trips.sqlite. WISPER_DB overrides the SQLite path.
 
@@ -94,9 +99,9 @@ Without DATABASE_URL the app uses trips.sqlite. WISPER_DB overrides the SQLite p
 
 | Dashboard | Access |
 |---|---|
-| Travel agency | Password `demo` |
-| Guide | Code `GUIDE-JAIPUR` |
-| Tourist | Code `JAIPUR`, then your name and language |
+| Travel agency | Password `demo` (localhost demo mode only) |
+| Guide | Code `GUIDE-JAIPUR` (localhost demo mode only) |
+| Tourist | Code `JAIPUR` (localhost demo mode only), then your name and language |
 
 Open the guide and tourist dashboards in separate tabs. On the guide dashboard, try
 “Two days in Jaipur, Amber Fort, Hawa Mahal, City Palace, and shopping time.”
@@ -111,11 +116,11 @@ omit DATABASE_URL for SQLite. Use distinct settings and databases for testing an
 
 | Setting | Integration |
 |---|---|
-| AGENCY_PASSWORD | Replaces the demo agency password and hides sample access hints. Read the guide code inside the agency dashboard. |
+| HOST_BIND | Defaults to `127.0.0.1`. Set to `0.0.0.0` for network access only with agency credentials configured. |
+| AGENCY_PASSWORD | Replaces the localhost demo password. Use a unique secret before network or public access. |
 | AGENCY_ACCOUNTS | JSON object mapping agency names to distinct secret passwords. Each sees its own trips. |
-| STT_API_KEY / TTS_API_KEY | Google Cloud Speech-to-Text v1 and Text-to-Speech v1. Without keys the app uses available browser speech services and typed input. |
+| GEMINI_API_KEY / GEMINI_MODEL | Gemini handles command interpretation, conversational assistance, trip questions, translations, speech recognition/synthesis, and itinerary reminders. Without a key, Gemini-backed features are unavailable; browser speech and typed controls remain as fallbacks. |
 | GEMINI_API_KEY / GEMINI_MODEL | Google Gemini interprets guide commands. Use a Gemini API key from the hackhthon project. Local rules handle common commands and code-mixed times. |
-| TRANSLATION_API_KEY | Google Cloud Translation v2. An eight-language travel phrasebook works without a key. |
 | MAPS_API_KEY / WEATHER_API_KEY | Google Distance Matrix and Google Weather current conditions. Enable Geocoding and Weather for the weather key. Missing or unavailable providers use labeled estimates. |
 | VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT | Web Push application server keys and contact URI. Public key is base64url uncompressed P-256. Use a PEM private key file accessible to the process or the private key encoding supported by pywebpush. |
 
@@ -125,13 +130,19 @@ The scheduler checks every 15 seconds. Delivery metrics count client acknowledge
 A browser push service accepting a message does not confirm a person read it.
 Queued actions retry while the signed-in tab is open. Location is never queued.
 Switching dashboards clears that tab's cached itinerary and pending actions.
+Trip update and action history retain the latest 500 entries; raw voice transcripts
+are not stored. Completed trip records remain in the database until an operator
+backs up or removes them.
 
 ### Verification and backup
 
 ```sh
 uv run --python 3.12 --with-requirements requirements.txt --with httpx python -m unittest discover -s tests -v
-node --test tests/planner.test.js
+node --test tests/*.test.js
 ```
+
+The PostgreSQL storage test is skipped unless `WISPER_TEST_DATABASE_URL` points
+to a dedicated test database. Never point it at a live application database.
 
 The agency dashboard provides a trip-summary JSON export. Back up the full database
 (including membership and receipt records) with:

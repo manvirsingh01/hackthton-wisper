@@ -3,15 +3,9 @@ services:
     build: .
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@db/travel_platform}
-      TRANSLATION_API_KEY: ${TRANSLATION_API_KEY:-}
+      HOST_BIND: ${HOST_BIND:-127.0.0.1}
       AGENCY_PASSWORD: ${AGENCY_PASSWORD:-}
       AGENCY_ACCOUNTS: ${AGENCY_ACCOUNTS:-}
-      STT_API_KEY: ${STT_API_KEY:-}
-      TTS_API_KEY: ${TTS_API_KEY:-}
-      AI_PROVIDER: ${AI_PROVIDER:-gemini}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma4:e4b}
-      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-60}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       MAPS_API_KEY: ${MAPS_API_KEY:-}
@@ -19,7 +13,7 @@ services:
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-}
-    ports: ["${HOST_PORT:-3001}:3000"]
+    ports: ["${HOST_BIND:-127.0.0.1}:${HOST_PORT:-3001}:3000"]
     depends_on:
       db:
         condition: service_healthy
