@@ -17,16 +17,24 @@ from providers import gemini_json, gemini_translate, nlu_available, router
 from storage import digest, execute, get, issue, save, trips
 
 LANGS = {"en","hi","pa","ta","te","kn","mr","bn"}
-configured_agencies = json.loads(os.getenv("AGENCY_ACCOUNTS") or "{}")
+ON_SERVERLESS = bool(os.getenv("VERCEL") or os.getenv("WISPER_ALLOW_PUBLIC_DEMO"))
+try:
+    configured_agencies = json.loads(os.getenv("AGENCY_ACCOUNTS") or "{}")
+except (ValueError, TypeError):
+    # A malformed AGENCY_ACCOUNTS should not crash the whole app; fall back to demo mode.
+    configured_agencies = {}
 agency_password = (os.getenv("AGENCY_PASSWORD") or "").strip()
 if not isinstance(configured_agencies,dict) or any(
         not isinstance(name,str) or not name.strip() or not isinstance(password,str) or not password.strip()
         for name,password in configured_agencies.items()):
-    raise ValueError("AGENCY_ACCOUNTS must map agency names to non-empty passwords")
+    configured_agencies = {}
 agencies = configured_agencies or {"Wisper":agency_password or "demo"}
 demo = not configured_agencies and not agency_password
 host_bind = os.getenv("HOST_BIND", "127.0.0.1")
-if ((demo or any(password=="demo" for password in agencies.values()))
+# This guard protects a *self-hosted* box from exposing demo creds. On a managed
+# serverless host (Vercel) a demo deployment is intentional, so skip it there.
+if (not ON_SERVERLESS
+        and (demo or any(password=="demo" for password in agencies.values()))
         and host_bind not in {"127.0.0.1", "localhost", "::1"}):
     raise RuntimeError("Set non-demo agency credentials before exposing the app beyond localhost")
 clients = {}

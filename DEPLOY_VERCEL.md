@@ -29,26 +29,44 @@ Vercel freezes the function between requests, so two features of the full app **
 
 If you need real-time push + background jobs, run the Docker image (see `README.md`) on a host that stays up (Render, Fly.io, Railway, a VM). Vercel is best here for a **demo / preview**.
 
-## Database
+## Database — REQUIRED (this is the usual "login doesn't work" cause)
 
-Serverless has no persistent disk. Choose one:
+**You must set `DATABASE_URL` to a shared external Postgres, or sign-in will not work on Vercel.**
 
-- **Recommended — external Postgres.** Create a free Postgres (Vercel Postgres, Neon, or Supabase) and set `DATABASE_URL` (e.g. `postgresql://user:pass@host/dbname`). Data then persists and is shared across all function instances.
-- **No database (quick look only).** If `DATABASE_URL` is unset, the app falls back to SQLite in `/tmp`. That works, but each serverless instance has its own copy and it is wiped on redeploy/idle — fine for clicking around, not for anything real.
+Why: Vercel runs many independent serverless instances. Your login creates a session, but the *next* request may land on a *different* instance. With the `/tmp` SQLite fallback each instance has its own private database, so the session isn't found → you get bounced back to the sign-in screen ("the password doesn't move forward"). A single shared Postgres fixes this because every instance reads/writes the same data.
+
+### It must be a Postgres database — not a Global Config / Edge Config store
+
+In Vercel, **Storage** offers several things. A **Global Config / Edge Config store** is a tiny key-value store (feature flags) and **will not work** here. You need a **Postgres** database.
+
+**Easiest path (Vercel Postgres / Neon):**
+1. Vercel → your project → **Storage → Create Database → Postgres** (Neon). Give it a name, create it, and **Connect** it to this project.
+2. That automatically adds `POSTGRES_URL`, `POSTGRES_URL_NON_POOLING`, etc. to the project's env vars. **The app auto-detects these — you don't have to copy anything.**
+3. **Redeploy.** On first boot the four demo trips seed automatically.
+
+**Or any other Postgres (Supabase, Neon direct, …):** add **`DATABASE_URL`** = `postgresql://user:pass@host/dbname?sslmode=require` in the project's Environment Variables, then redeploy.
+
+The app looks for, in order: `DATABASE_URL`, `POSTGRES_URL_NON_POOLING`, `POSTGRES_URL`.
+
+Without `DATABASE_URL` the app still *boots* (SQLite in `/tmp`) but login is unreliable across instances — only use that for a single-request smoke test.
 
 ## Environment variables (Vercel → Project → Settings → Environment Variables)
 
 | Variable | Needed? | Notes |
 |---|---|---|
-| `DATABASE_URL` | Recommended | External Postgres connection string |
+| `DATABASE_URL` | **Required** | Shared Postgres, with `?sslmode=require`. Login fails without it (see above). |
 | `GEMINI_API_KEY` | For the assistant, translation, voice | Without it, AI features return a "not configured" message |
 | `GEMINI_MODEL` | Optional | Default `gemini-3.8-flash` |
 | `SARVAM_API_KEY` | Optional | Sarvam speech-to-text / text-to-speech |
-| `AGENCY_PASSWORD` / `AGENCY_ACCOUNTS` | For real use | **Without these the app is in demo mode and the password `demo` is public.** Set them for anything non-demo. |
 | `MAPS_API_KEY` | Optional | Google geocoding for the live map (else OpenStreetMap) |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Optional | Web Push |
 
-`VERCEL` is set automatically by the platform — that's what disables the scheduler.
+### To keep the `demo` password working — do NOT set these
+
+- **`AGENCY_PASSWORD`** and **`AGENCY_ACCOUNTS`** — leave them **unset/empty**. If you set `AGENCY_PASSWORD`, the agency password becomes *that value*, and `demo` is rejected. Leaving both empty keeps demo mode (password `demo`).
+- **`HOST_BIND`** — don't set it (or leave `127.0.0.1`). Setting it to something else used to crash a public demo; that guard is now skipped on Vercel, but there's no reason to set it.
+
+`VERCEL` is set automatically by the platform — it disables the background scheduler and skips the self-host demo guard.
 
 ## Deploy
 

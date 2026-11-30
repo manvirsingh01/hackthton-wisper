@@ -5,7 +5,18 @@ import secrets
 import sqlite3
 import time
 
-url = os.getenv("DATABASE_URL")
+def _database_url():
+    # Accept DATABASE_URL, or the variables a Vercel Postgres (Neon) integration
+    # injects automatically. Prefer a direct (non-pooling) connection for psycopg.
+    for var in ("DATABASE_URL", "POSTGRES_URL_NON_POOLING", "POSTGRES_URL", "DATABASE_URL_UNPOOLED"):
+        value = (os.getenv(var) or "").strip()
+        if value:
+            # Some providers emit postgres:// ; normalise to the form psycopg expects.
+            return "postgresql://" + value[len("postgres://"):] if value.startswith("postgres://") else value
+    return None
+
+
+url = _database_url()
 if url:
     import psycopg
     db = psycopg.connect(url, autocommit=True)
