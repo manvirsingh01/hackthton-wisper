@@ -1,0 +1,219 @@
+[
+  [
+    "Auth",
+    "Forged bearer token rejected",
+    "High",
+    true,
+    "status=401"
+  ],
+  [
+    "Auth",
+    "Missing token rejected",
+    "High",
+    true,
+    "status=401"
+  ],
+  [
+    "Auth",
+    "Empty token rejected",
+    "High",
+    true,
+    "status=401"
+  ],
+  [
+    "Auth",
+    "Tampered token rejected",
+    "High",
+    true,
+    "status=401"
+  ],
+  [
+    "AuthZ",
+    "Guide cannot act on another trip",
+    "High",
+    true,
+    "status=403"
+  ],
+  [
+    "AuthZ",
+    "Tourist cannot pull another trip via assistant code",
+    "High",
+    true,
+    "status=403"
+  ],
+  [
+    "AuthZ",
+    "Tourist cannot approve itinerary",
+    "High",
+    true,
+    "status=403"
+  ],
+  [
+    "AuthZ",
+    "Tourist cannot change trip status",
+    "High",
+    true,
+    "status=403"
+  ],
+  [
+    "AuthZ",
+    "Guide cannot self-approve own plan",
+    "High",
+    true,
+    "status=403"
+  ],
+  [
+    "AuthZ",
+    "Guide cannot geocode another trip",
+    "High",
+    true,
+    "status=403"
+  ],
+  [
+    "Workflow",
+    "Tourist cannot join unapproved trip",
+    "High",
+    true,
+    "status=403 detail={'detail': \"This trip opens for joining once the agency appr"
+  ],
+  [
+    "Workflow",
+    "Cannot submit plan with no stops",
+    "Medium",
+    true,
+    "status=400"
+  ],
+  [
+    "Calls",
+    "Stranger cannot speak on another's call",
+    "High",
+    true,
+    "status=404"
+  ],
+  [
+    "Calls",
+    "Stranger cannot hang up another's call",
+    "Medium",
+    true,
+    "status=404"
+  ],
+  [
+    "Calls",
+    "Stranger does not see another's call",
+    "High",
+    true,
+    "call list filtered"
+  ],
+  [
+    "Privacy",
+    "Help location not exposed to agency",
+    "High",
+    true,
+    "agency help_requests have no location field"
+  ],
+  [
+    "Privacy",
+    "Guide still receives location (functional)",
+    "Info",
+    true,
+    "guide can locate traveller"
+  ],
+  [
+    "Injection",
+    "XSS payload stored verbatim (escaped at render by React/textContent)",
+    "Info",
+    true,
+    "no server-side HTML execution path; client uses textContent"
+  ],
+  [
+    "DoS",
+    "Oversized announcement truncated",
+    "Low",
+    true,
+    "value capped at 500 chars"
+  ],
+  [
+    "DoS",
+    "Stop count bounded",
+    "Low",
+    true,
+    "status=400"
+  ],
+  [
+    "Validation",
+    "Invalid delay values rejected",
+    "Medium",
+    true,
+    "all of -5/99999/abc/0/10.5 -> 400"
+  ],
+  [
+    "Validation",
+    "Out-of-range coordinates rejected",
+    "Medium",
+    true,
+    "status=400"
+  ],
+  [
+    "Validation",
+    "Invalid language rejected",
+    "Low",
+    true,
+    "status=400"
+  ],
+  [
+    "SSRF",
+    "Translate does not fetch user-supplied URLs",
+    "Info",
+    true,
+    "only calls fixed Gemini host"
+  ],
+  [
+    "MassAssign",
+    "Create ignores client-set code/approval/agency",
+    "High",
+    true,
+    "code=X-01DEC-GVNT approval=Awaiting guide plan agency=None"
+  ],
+  [
+    "Auth",
+    "Login brute-force rate limited",
+    "Medium",
+    true,
+    "429 after 21 attempts"
+  ],
+  [
+    "Auth",
+    "Rate-limit bucket is per-IP (valid user locked during attack window)",
+    "Low",
+    false,
+    "valid login during attack window status=429 \u2014 by-design tradeoff, documented"
+  ],
+  [
+    "Validation",
+    "Over-long registration name rejected",
+    "Low",
+    true,
+    "status=400"
+  ],
+  [
+    "Validation",
+    "Unknown role rejected at registration",
+    "Medium",
+    true,
+    "status=400"
+  ],
+  [
+    "Realtime",
+    "WebSocket auth (manual note)",
+    "Info",
+    true,
+    "server closes 1008 on bad token (verified in tests)"
+  ],
+  [
+    "PromptInj",
+    "Agent operations role-filtered despite injection",
+    "High",
+    true,
+    "tourist got only permitted ops"
+  ]
+]

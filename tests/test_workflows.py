@@ -35,6 +35,84 @@ class Workflows(unittest.TestCase):
     def action(self,user,code,op,value,**extra):
         return self.client.post("/api/action",headers=user,json=dict(code=code,op=op,value=value,**extra))
 
+    def setUp(self):
+        import access, server
+        access._rate_buckets.clear()
+        server.failures.clear()
+
+    def test_security_headers_present(self):
+        response=self.client.get("/api/config")
+        self.assertEqual(response.headers.get("X-Frame-Options"),"DENY")
+        self.assertEqual(response.headers.get("X-Content-Type-Options"),"nosniff")
+        self.assertIn("frame-ancestors 'none'",response.headers.get("Content-Security-Policy",""))
+        self.assertIn("default-src 'self'",response.headers.get("Content-Security-Policy",""))
+        self.assertIn("microphone=(self)",response.headers.get("Permissions-Policy",""))
+
+    def test_login_rate_limit_is_scoped_per_role(self):
+        # Set up an approved trip first, then confirm that hammering agency logins
+        # does not lock out a valid guide/tourist from the same source IP.
+        agency=self.login("agency","alpha")
+        trip=self.action(agency,None,"create","Scope trip",destination="X",start="2026-12-01",end="2026-12-01",
+                         guide="G",items=[dict(place="Gate",at=1796115600)]).json()
+        self.action(agency,trip["code"],"approve_plan","approve")
+        for i in range(21):
+            self.client.post("/api/session",json={"role":"agency","key":f"bad{i}"})
+        self.assertEqual(self.client.post("/api/session",json={"role":"agency","key":"bad"}).status_code,429)
+        # Different roles from the same source are unaffected:
+        self.assertEqual(self.client.post("/api/session",json={"role":"guide","key":trip["guide_code"]}).status_code,200)
+        self.assertEqual(self.client.post("/api/session",json={"role":"tourist","key":trip["code"],"name":"Ok"}).status_code,200)
+
+    def test_login_success_clears_the_failure_bucket(self):
+        for i in range(19):
+            self.client.post("/api/session",json={"role":"agency","key":f"bad{i}"})
+        self.assertEqual(self.login("agency","alpha")["Authorization"][:6],"Bearer")
+        # Cleared: a fresh run of failures can start again without being pre-blocked.
+        for i in range(19):
+            self.assertNotEqual(self.client.post("/api/session",json={"role":"agency","key":f"x{i}"}).status_code,429)
+
+    def test_traveller_cap_blocks_roster_flooding(self):
+        import server
+        agency=self.login("agency","alpha")
+        trip=self.action(agency,None,"create","Capped trip",destination="X",start="2026-12-01",end="2026-12-01",
+                         guide="G",items=[dict(place="Gate",at=1796115600)]).json()
+        code=trip["code"]
+        self.action(agency,code,"approve_plan","approve")
+        original=server.GROUP_SIZE_LIMIT
+        server.GROUP_SIZE_LIMIT=3
+        try:
+            for i in range(3):
+                self.assertEqual(self.client.post("/api/session",json={"role":"tourist","key":code,"name":f"T{i}"}).status_code,200)
+            blocked=self.client.post("/api/session",json={"role":"tourist","key":code,"name":"Overflow"})
+            self.assertEqual(blocked.status_code,403)
+            self.assertIn("limit",blocked.json()["detail"])
+        finally:
+            server.GROUP_SIZE_LIMIT=original
+
+    def test_action_rate_limit_stops_floods(self):
+        import access
+        agency=self.login("agency","alpha")
+        trip=self.action(agency,None,"create","Flood trip",destination="X",start="2026-12-01",end="2026-12-01",
+                         guide="G",items=[dict(place="Gate",at=1796115600)]).json()
+        cap,_=access.RATE_LIMITS["action"]
+        statuses=[self.action(agency,trip["code"],"rename",f"n{i}").status_code for i in range(cap+5)]
+        self.assertEqual(statuses[0],200)                       # starts allowing writes
+        self.assertIn(429,statuses)                             # then blocks the flood
+        self.assertNotIn(200,statuses[statuses.index(429):])    # once blocked, stays blocked
+
+    def test_ai_endpoints_are_rate_limited(self):
+        import access
+        agency=self.login("agency","alpha")
+        trip=self.action(agency,None,"create","AI trip",destination="Jaipur",start="2026-12-01",end="2026-12-02",
+                         guide="G",items=[dict(place="Gate",at=1796115600)]).json()
+        self.action(agency,trip["code"],"approve_plan","approve")
+        guide=self.login("guide",trip["guide_code"])
+        cap,_=access.RATE_LIMITS["ai"]
+        # Gemini is unconfigured in tests, so these fail at the provider (503), but the
+        # throttle runs first — past the cap the response becomes 429, proving the limiter fires.
+        codes=[self.client.post("/api/translate",headers=guide,
+                                json={"q":"hi","source":"en","target":"hi"}).status_code for _ in range(cap+3)]
+        self.assertIn(429,codes)
+
     def test_registration(self):
         def register(role, name, invite=""):
             response = self.client.post("/api/register", json=dict(role=role, name=name, key=invite))
@@ -43,10 +121,11 @@ class Workflows(unittest.TestCase):
         agency = self.login("agency", register("agency", "A"))
         self.assertEqual(self.client.get("/api/trips", headers=agency).json(), [])
         trip = self.action(agency, None, "create", "Registration trip", start="2026-12-01",
-                           end="2026-12-02", guide="Guide").json()
-        self.assertRegex(trip["code"], r"^[A-F0-9]{16}$")
+                           end="2026-12-02", guide="Guide", items=[dict(place="Fort", at=1796115600)]).json()
+        self.assertRegex(trip["code"], r"^TRIP-01DEC-[A-HJ-NP-Z2-9]{8}$")
         guide_key = register("guide", "Guide", trip["guide_code"])
         self.login("guide", guide_key)
+        self.action(agency, trip["code"], "approve_plan", "approve")
         tourist = self.login("tourist", register("tourist", "Traveler", trip["code"]))
         self.assertEqual(self.action(tourist, trip["code"], "delay", "15").status_code, 403)
         self.action(agency, trip["code"], "assign", "Replacement")
@@ -56,8 +135,9 @@ class Workflows(unittest.TestCase):
         key = self.client.post("/api/register", json={"role":"agency", "name":"Travel desk"}).json()["key"]
         agency = self.login("agency", key)
         trip = self.action(agency, None, "create", "Assigned trip", guide="Guide",
-                           start="2026-12-01", end="2026-12-01").json()
+                           start="2026-12-01", end="2026-12-01", items=[dict(place="Gate", at=1796115600)]).json()
         code = trip["code"]
+        self.action(agency, code, "approve_plan", "approve")
         guide = self.login("guide", trip["guide_code"])
         tourist = self.login("tourist", code)
         self.action(tourist, code, "help", "Feeling unwell near the gate", location=[28,77], shareAgency=True)
@@ -66,7 +146,7 @@ class Workflows(unittest.TestCase):
         items = [dict(place="Delhi Fort", at=1796115600, minutes=45)]
         draft = self.action(guide, code, "batch_proposal", "Delhi", items=items,
                             start="2026-12-01", end="2026-12-01").json()
-        self.assertEqual(draft["stops"], [])
+        self.assertEqual([stop["place"] for stop in draft["stops"]], ["Gate"])  # the proposal is kept separate
         proposal = draft["batch_proposals"][0]["id"]
         self.assertEqual(self.action(guide, code, "create_batch", proposal).status_code, 403)
         created = self.action(agency, code, "create_batch", proposal).json()
@@ -80,6 +160,11 @@ class Workflows(unittest.TestCase):
         trip=self.action(agency,None,"create","City tour",destination="Jaipur",start="2026-11-28",end="2026-11-30",guide="Guide",contact="000").json()
         code=trip["code"]
         guide=self.login("guide",trip["guide_code"])
+        at=int(time.time())+600
+        # The guide drafts and submits the plan; the agency approves it; then tourists join.
+        self.action(guide,code,"approve","Draft",items=[dict(place="Palace",at=at,minutes=45)])
+        self.action(guide,code,"submit_plan","First day only")
+        self.action(agency,code,"approve_plan","approve")
         visitor=self.login("tourist",code)
         second=self.login("tourist",code)
         self.assertEqual(self.client.get("/api/trips",headers=other).json(),[])
@@ -88,8 +173,7 @@ class Workflows(unittest.TestCase):
         with self.client.websocket_connect("/live") as socket:
             socket.send_text(visitor["Authorization"][7:])
             self.assertEqual(socket.receive_text(),"connected")
-            at=int(time.time())+600
-            items=[dict(place=p,at=at+i*7200,minutes=45) for i,p in enumerate(("Palace","Fort"))]
+            items=[dict(place="Fort",at=at+7200,minutes=45)]
             self.assertEqual(self.action(guide,code,"approve","Draft",items=items).status_code,200)
             self.assertEqual(socket.receive_text(),"update")
         get=lambda user:self.client.get("/api/trips",headers=user).json()[0]
@@ -110,7 +194,10 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("help_requests",get(visitor))
         self.assertIsNone(get(second)["my_help"])
         owned=next(t for t in self.client.get("/api/trips",headers=agency).json() if t["code"]==code)
-        self.assertNotIn("help_requests",owned)
+        agency_view=next(iter(owned["help_requests"].values()))
+        self.assertEqual(agency_view["detail"],"separated")
+        self.assertNotIn("location",agency_view)
+        self.assertTrue(any(e["kind"]=="alert" for e in owned["events"]))
         uid,req=next(iter(get(guide)["help_requests"].items()))
         self.assertEqual(req["location"],[26.9,75.8])
         self.action(visitor,code,"revoke","withdraw")
@@ -180,6 +267,182 @@ class Workflows(unittest.TestCase):
         for file in re.findall(r'(?:src|href)="(/[^"]+)"',html):
             self.assertEqual(self.client.get(file).status_code,200,file)
 
+    def test_agent_trip_creation_names_codes_and_planning(self):
+        agency=self.login("agency","alpha")
+        other=self.login("agency","beta")
+        stops=[dict(place="Baga Beach",at=1796115600,minutes=90,kind="Sightseeing"),
+               dict(place="Fort Aguada",at=1796126400,minutes=60,kind="Sightseeing")]
+        trip=self.action(agency,None,"create","Goa",destination="Goa",start="2026-12-10",end="2026-12-13",
+                         guide="",items=stops).json()
+        self.assertEqual(trip["name"],"Goa 4-day group trip · 10–13 Dec 2026")
+        self.assertRegex(trip["code"],r"^GOA-10DEC-[A-HJ-NP-Z2-9]{8}$")
+        self.assertEqual(trip["guide"],"Guide to be assigned")
+        self.assertEqual(trip["status"],"Planning")
+        self.assertEqual([s["place"] for s in trip["stops"]],["Baga Beach","Fort Aguada"])
+        code=trip["code"]
+        renamed=self.action(agency,code,"rename","Goa Coastal Escape · 10–13 Dec 2026").json()
+        self.assertEqual(renamed["name"],"Goa Coastal Escape · 10–13 Dec 2026")
+        planned=self.action(agency,code,"plan","Assistant itinerary",
+                            items=[dict(place="Anjuna Flea Market",at=1796202000,minutes=60,kind="Shopping")]).json()
+        self.assertEqual(len(planned["stops"]),3)
+        self.assertEqual(planned["status"],"Planning")
+        self.assertEqual(self.action(other,code,"rename","Taken over").status_code,403)
+        guide=self.login("guide",renamed["guide_code"])
+        self.assertEqual(self.action(guide,code,"rename","Guide rename").status_code,403)
+        self.assertEqual(self.action(guide,code,"plan","x",items=stops).status_code,403)
+        self.assertEqual(self.action(agency,code,"rename","x"*121).status_code,400)
+        self.assertIsNone(planned["tourist_code"])
+        self.action(agency,code,"approve_plan","approve")
+        # The joining code works for tourists even when typed in lower case.
+        self.login("tourist",code.lower(),"Asha")
+
+    def test_agent_operations_are_filtered_by_role(self):
+        from providers import clean_operations
+        proposed=[{"op":"create_trip","name":"Goa Coastal Escape","destination":"Goa","start":"2026-12-10","end":"2026-12-13",
+                   "stops":[{"at":"2026-12-10T09:00","place":"Baga Beach","kind":"Sightseeing","minutes":90},
+                            {"at":"tomorrow","place":"Bad time"},{"at":"2026-12-10T13:00","place":"Lunch","kind":"Picnic"}]},
+                  {"op":"delay","minutes":15},{"op":"open","tab":"map"},{"op":"drop_database"},"junk"]
+        agency=clean_operations(proposed,"agency")
+        self.assertEqual([step["op"] for step in agency],["create_trip","open"])
+        self.assertEqual([stop["place"] for stop in agency[0]["stops"]],["Baga Beach","Lunch"])
+        self.assertEqual(agency[0]["stops"][1]["kind"],"Sightseeing")
+        self.assertEqual([step["op"] for step in clean_operations(proposed,"guide")],["delay","open"])
+        self.assertEqual([step["op"] for step in clean_operations(proposed,"tourist")],["open"])
+        self.assertEqual(clean_operations("not a list","agency"),[])
+        self.assertEqual(len(clean_operations([{"op":"open"}]*20,"tourist")),8)
+
+    def test_gemini_assistant_returns_agent_operations(self):
+        import json
+        import providers
+
+        payload={"candidates":[{"content":{"parts":[{"text":json.dumps({
+            "action":"answer","values":[],"reply":"I can create this trip.",
+            "operations":[{"op":"create_trip","destination":"Goa","start":"2026-12-10","end":"2026-12-13","name":"Goa Coastal Escape"},
+                          {"op":"delay","minutes":10}]
+        })}]}}]}
+        with patch.dict(os.environ,{"GEMINI_API_KEY":"test-key"}), \
+                patch.object(providers,"request_json",return_value=payload) as request:
+            result=providers.assistant({"text":"Create a Goa trip","choices":[],"tabs":["calendar","map","DROP"]},{"role":"agency"})
+        self.assertEqual([step["op"] for step in result["operations"]],["create_trip"])
+        instruction=request.call_args.args[1]["systemInstruction"]["parts"][0]["text"]
+        self.assertIn("calendar, map",instruction)
+        self.assertNotIn("DROP",instruction)
+
+    def test_geocode_uses_cache_spreads_unknown_places_and_checks_access(self):
+        import providers
+        agency=self.login("agency","alpha")
+        other=self.login("agency","beta")
+        trip=self.action(agency,None,"create","Map trip",destination="Mapville",start="2026-12-10",end="2026-12-10",
+                         items=[dict(place="Known Fort · east gate",at=1796115600),dict(place="Unknown Lane",at=1796122800)]).json()
+        lookups=[]
+        def fake_lookup(query):
+            lookups.append(query)
+            return {"mapville":[10.0,20.0],"known fort, mapville":[10.1,20.1]}.get(query.casefold())
+        with patch.object(providers,"lookup_place",side_effect=fake_lookup):
+            first=self.client.post("/api/geocode",headers=agency,json={"code":trip["code"]}).json()
+            second=self.client.post("/api/geocode",headers=agency,json={"code":trip["code"]}).json()
+            denied=self.client.post("/api/geocode",headers=other,json={"code":trip["code"]})
+        known,unknown=(first["stops"][s["id"]] for s in trip["stops"])
+        self.assertEqual(first["center"],[10.0,20.0])
+        self.assertEqual(known,{"point":[10.1,20.1],"approximate":False})
+        self.assertTrue(unknown["approximate"])
+        self.assertLess(abs(unknown["point"][0]-10.0),0.02)
+        self.assertFalse(first["pending"])
+        self.assertEqual(second["stops"],first["stops"])
+        self.assertEqual(lookups,["Mapville","Known Fort, Mapville","Unknown Lane, Mapville"])
+        self.assertEqual(denied.status_code,403)
+
+    def test_geocode_limits_new_lookups_per_request(self):
+        import providers
+        agency=self.login("agency","alpha")
+        items=[dict(place=f"Place {i}",at=1796115600+i*3600) for i in range(6)]
+        trip=self.action(agency,None,"create","Busy trip",destination="Busytown",start="2026-12-10",end="2026-12-10",items=items).json()
+        with patch.object(providers,"lookup_place",return_value=[1.0,2.0]) as lookup:
+            first=self.client.post("/api/geocode",headers=agency,json={"code":trip["code"]}).json()
+        self.assertEqual(lookup.call_count,providers.GEOCODE_LOOKUPS_PER_REQUEST)
+        self.assertTrue(first["pending"])
+
+    def test_approval_workflow_notifies_each_role_and_gates_joining(self):
+        agency=self.login("agency","alpha")
+        trip=self.action(agency,None,"create","Hampi ruins weekend",destination="Hampi",start="2026-12-05",end="2026-12-06",
+                         guide="Old guide").json()
+        code=trip["code"]
+        self.assertEqual(trip["approval"],"Awaiting guide plan")
+        assigned=self.action(agency,code,"assign","Lakshmi",contact="+91 1").json()
+        guide=self.login("guide",assigned["guide_code"])
+        guide_view=self.client.get("/api/trips",headers=guide).json()[0]
+        self.assertIn("New assignment",guide_view["events"][-1]["text"])
+        self.assertEqual(self.client.post("/api/session",json=dict(role="tourist",key=code,name="Early")).status_code,403)
+        self.assertEqual(self.action(guide,code,"submit_plan","Ready").status_code,400)  # no stops yet
+        self.assertEqual(self.action(agency,code,"approve_plan","approve").status_code,400)
+        self.action(guide,code,"approve","Draft",items=[dict(place="Virupaksha Temple",at=1796115600)])
+        self.assertEqual(self.client.get("/api/trips",headers=guide).json()[0]["status"],"Planning")
+        self.assertEqual(self.action(guide,code,"submit_plan","Temple first").json()["approval"],"Awaiting agency approval")
+        agency_view=next(t for t in self.client.get("/api/trips",headers=agency).json() if t["code"]==code)
+        self.assertIn("submitted the plan",agency_view["events"][-1]["text"])
+        self.assertEqual(self.action(guide,code,"approve_plan","self approve").status_code,403)
+        self.action(agency,code,"request_changes","Add a lunch stop")
+        guide_view=self.client.get("/api/trips",headers=guide).json()[0]
+        self.assertEqual((guide_view["approval"],guide_view["review_note"]),("Changes requested","Add a lunch stop"))
+        self.action(guide,code,"approve","Draft",items=[dict(place="Mango Tree restaurant",at=1796122800,kind="Meal")])
+        self.action(guide,code,"submit_plan","Lunch added")
+        approved=self.action(agency,code,"approve_plan","approve").json()
+        self.assertEqual((approved["approval"],approved["status"],approved["tourist_code"]),("Approved","Active",code))
+        self.assertIn(code,self.client.get("/api/trips",headers=guide).json()[0]["events"][-1]["text"])
+        self.login("tourist",code,"Ravi")
+        joined=self.client.get("/api/trips",headers=guide).json()[0]["events"][-1]
+        self.assertEqual(joined["kind"],"join")
+
+    def test_translated_call_between_guide_and_tourist(self):
+        import server
+        agency=self.login("agency","alpha")
+        trip=self.action(agency,None,"create","Call trip",destination="Agra",start="2026-12-05",end="2026-12-05",
+                         guide="Imran",items=[dict(place="Taj Mahal",at=1796115600)]).json()
+        code=trip["code"]
+        self.action(agency,code,"approve_plan","approve")
+        guide=self.login("guide",trip["guide_code"])
+        tourist=self.login("tourist",code,"Meera")
+        self.action(tourist,code,"language","hi")
+        self.action(guide,code,"language","en")
+        ringing=self.action(tourist,code,"call","guide",language="hi").json()
+        call=self.client.get("/api/trips",headers=guide).json()[0]["calls"][-1]
+        self.assertEqual((call["status"],call["tourist_name"]),("ringing","Meera"))
+        self.assertIn("calling",self.client.get("/api/trips",headers=guide).json()[0]["events"][-1]["text"])
+        self.assertNotIn("calls",next(t for t in self.client.get("/api/trips",headers=agency).json() if t["code"]==code))
+        say=lambda user,text,lang:self.client.post("/api/call-say",headers=user,json=dict(call=call["id"],text=text,language=lang))
+        self.assertEqual(say(tourist,"नमस्ते","hi").status_code,400)  # not connected yet
+        self.action(guide,code,"answer",call["id"],language="en")
+        def translate(text,source,target):
+            return {"मैं गेट पर हूँ":"I am at the gate","Stay there, I am coming":"वहीं रुकिए, मैं आ रहा हूँ"}[text]
+        with patch.object(server,"nlu_available",return_value=True), patch.object(server,"gemini_translate",side_effect=translate):
+            first=say(tourist,"मैं गेट पर हूँ","hi").json()
+            second=say(guide,"Stay there, I am coming","en").json()
+        self.assertEqual((first["translation"],first["target"]),("I am at the gate","en"))
+        self.assertEqual((second["translation"],second["target"]),("वहीं रुकिए, मैं आ रहा हूँ","hi"))
+        turns=self.client.get("/api/trips",headers=tourist).json()[0]["calls"][-1]["turns"]
+        self.assertEqual([t["speaker"] for t in turns],["tourist","guide"])
+        other=self.login("tourist",code,"Stranger")
+        self.assertEqual(self.client.get("/api/trips",headers=other).json()[0]["calls"],[])
+        self.assertEqual(say(other,"hello","en").status_code,404)
+        self.action(tourist,code,"hangup",call["id"])
+        self.assertEqual(say(guide,"Are you there?","en").status_code,400)
+        guide_call=self.action(guide,code,"call","meera").json()
+        self.assertEqual(self.client.get("/api/trips",headers=tourist).json()[0]["calls"][-1]["started_by"],"guide")
+
+    def test_fresh_demo_data_covers_each_workflow_stage(self):
+        import server
+        saved=[]
+        with patch.object(server,"save",side_effect=lambda t:saved.append(t)), patch.object(server,"get",return_value=None):
+            server.seed_demo()
+        stages={t["name"].split(" ·")[0]:(t["approval"],t["status"]) for t in saved}
+        self.assertEqual(stages,{"Jaipur Heritage Trail":("Approved","Active"),"Goa Coastal Escape":("Awaiting guide plan","Planning"),
+                                 "Varanasi Ghats & Temples":("Awaiting agency approval","Planning"),
+                                 "Kerala Backwaters":("Approved","Completed")})
+        jaipur=saved[0]
+        self.assertEqual((jaipur["code"],jaipur["guide_code"]),("JAIPUR","GUIDE-JAIPUR"))
+        self.assertTrue(any(s["status"]=="Current" for s in jaipur["stops"]))
+        self.assertEqual(next(iter(jaipur["help_requests"].values()))["status"],"Open")
+
     def test_gemini_assistant(self):
         import json
         import providers
@@ -231,6 +494,33 @@ class Workflows(unittest.TestCase):
                 patch.object(server,"gemini_json",return_value={"field":"instructions"}):
             result=server.trip_question({"q":"What should I do there?"},{"role":"tourist","code":"TEST"})
         self.assertEqual(result,{"available":True,"field":"instructions","value":"Use the east gate."})
+
+    def test_gemini_assistant_accepts_values_object_and_requests_schema(self):
+        import json
+        import providers
+
+        payload={"candidates":[{"content":{"parts":[{"text":json.dumps({
+            "action":"answer","values":{},"reply":"Your next stop is Amber Fort."
+        })}]}}]}
+        with patch.dict(os.environ,{"GEMINI_API_KEY":"test-key"}), \
+                patch.object(providers,"request_json",return_value=payload) as request:
+            result=providers.assistant({"text":"Where next?","choices":[]},{"role":"agency"})
+        self.assertEqual(result["values"],[])
+        self.assertEqual(result["reply"],"Your next stop is Amber Fort.")
+        self.assertIn("responseJsonSchema",request.call_args.args[1]["generationConfig"])
+
+    def test_gemini_assistant_tolerates_long_values_alongside_operations(self):
+        import json
+        import providers
+
+        stops=[{"at":f"2026-12-10T{9+i:02d}:00","place":f"Stop {i}"} for i in range(14)]
+        payload={"candidates":[{"content":{"parts":[{"text":json.dumps({
+            "action":"itinerary","reply":"Here is the plan.","operations":[{"op":"add_stops","stops":stops}],
+            "values":[{"field":s["at"],"value":s["place"]} for s in stops]})}]}}]}
+        with patch.dict(os.environ,{"GEMINI_API_KEY":"test-key"}), patch.object(providers,"request_json",return_value=payload):
+            result=providers.assistant({"text":"Plan it","choices":[]},{"role":"guide"})
+        self.assertEqual(len(result["operations"][0]["stops"]),14)
+        self.assertEqual(len(result["values"]),12)
 
     def test_gemini_assistant_rejects_malformed_response(self):
         import providers
@@ -284,7 +574,34 @@ class Workflows(unittest.TestCase):
                     payload,
                 ]) as request:
             self.assertEqual(providers.gemini_json("Reply in JSON","Health check"),{})
-        self.assertIn("models/gemini-3.6-flash:generateContent",request.call_args.args[0])
+        self.assertIn(f"models/{providers.GEMINI_FALLBACK_MODELS[0]}:generateContent",request.call_args.args[0])
+
+    def test_gemini_fallback_chain_tries_each_model_in_order(self):
+        import providers
+        from fastapi import HTTPException
+
+        payload={"candidates":[{"content":{"parts":[{"text":"{}"}]}}]}
+        busy=HTTPException(503,"Gemini is temporarily busy. Please retry shortly.")
+        timeout=HTTPException(503,"Provider temporarily unavailable")
+        with patch.dict(os.environ,{"GEMINI_API_KEY":"test-key"}), \
+                patch.object(providers,"GEMINI_MODEL","primary"), \
+                patch.object(providers,"GEMINI_FALLBACK_MODELS",["first","second"]), \
+                patch.object(providers,"request_json",side_effect=[busy,timeout,payload]) as request:
+            self.assertEqual(providers.gemini_json("Reply in JSON","Health check"),{})
+        urls=[call.args[0] for call in request.call_args_list]
+        self.assertEqual([url.split("/models/")[1].split(":")[0] for url in urls],["primary","first","second"])
+        self.assertLessEqual(request.call_args_list[0].args[3],providers.GEMINI_PRIMARY_TIMEOUT)
+
+    def test_gemini_fallback_chain_stops_on_configuration_error(self):
+        import providers
+        from fastapi import HTTPException
+
+        rejected=HTTPException(503,"Gemini rejected the API key or request. Check GEMINI_API_KEY in .env.")
+        with patch.dict(os.environ,{"GEMINI_API_KEY":"test-key"}), \
+                patch.object(providers,"request_json",side_effect=[rejected]) as request:
+            with self.assertRaises(HTTPException):
+                providers.gemini_json("Reply in JSON","Health check")
+        self.assertEqual(request.call_count,1)
 
     def test_login_failure_tracking_is_bounded(self):
         import asyncio

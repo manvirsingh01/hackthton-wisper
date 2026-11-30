@@ -23,6 +23,7 @@ execute("CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, code TEXT NOT 
 
 
 execute("CREATE TABLE IF NOT EXISTS registrations(key_hash TEXT PRIMARY KEY, role TEXT NOT NULL, data TEXT NOT NULL)")
+execute("CREATE TABLE IF NOT EXISTS geocache(query TEXT PRIMARY KEY, data TEXT NOT NULL)")
 
 
 def save(trip):

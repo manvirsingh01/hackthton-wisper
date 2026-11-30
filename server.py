@@ -2,6 +2,7 @@ import asyncio
 from functools import lru_cache
 import json
 import os
+import re
 import secrets
 import time
 from collections import OrderedDict, deque
@@ -9,7 +10,8 @@ from contextlib import asynccontextmanager, suppress
 from datetime import date
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
-from access import allowed, authenticate, identity, visible
+from starlette.responses import Response
+from access import allowed, authenticate, identity, throttle, visible
 from push import deliver, subscription_valid
 from providers import gemini_json, gemini_translate, nlu_available, router
 from storage import digest, execute, get, issue, save, trips
@@ -31,17 +33,60 @@ clients = {}
 failures = OrderedDict()
 MAX_LOGIN_CLIENTS = 4096
 HISTORY_LIMIT = 500
+try:
+    GROUP_SIZE_LIMIT = max(1, int(os.getenv("GROUP_SIZE_LIMIT", "60")))
+except ValueError:
+    GROUP_SIZE_LIMIT = 60
 
 
-def blank(name, agency, guide, contact):
-    code = secrets.token_hex(8).upper()
-    while get(code):
-        code = secrets.token_hex(8).upper()
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+def trip_code(destination="", start=""):
+    """Readable joining code, e.g. GOA-10DEC-K7M2Q9XB. The random part keeps it hard to guess."""
+    prefix = re.sub(r"[^A-Z]", "", str(destination).upper())[:6] or "TRIP"
+    try:
+        stamp = date.fromisoformat(str(start)).strftime("%d%b").upper()
+    except ValueError:
+        stamp = ""
+    while True:
+        code = "-".join(filter(None, [prefix, stamp, "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))]))
+        if not get(code):
+            return code
+
+
+def trip_title(destination, start, end):
+    """A full descriptive name when the agency does not supply one."""
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+    except (TypeError, ValueError):
+        return f"{destination} group trip"
+    days = (last - first).days + 1
+    span = (f"{first.day}–{last.day} {last:%b %Y}" if (first.year, first.month) == (last.year, last.month)
+            else f"{first:%d %b} – {last:%d %b %Y}")
+    return f"{destination} {days}-day group trip · {span}"
+
+
+def blank(name, agency, guide, contact, destination="", start=""):
+    code = trip_code(destination, start)
     return dict(name=name, agency=agency, code=code, guide=guide, contact=contact,
                 guide_code=secrets.token_urlsafe(10), destination="", start="", end="", status="Planning",
                 stops=[], members=[], people={}, alerts=[], help_requests={}, receipts={}, history=[],
                 reminders=[], metrics={"feedback":{}, "voice":[], "coordination":{}, "attendance":{}},
-                conversations={}, updates=[], next_update_index=0)
+                conversations={}, updates=[], next_update_index=0,
+                approval="Awaiting guide plan", events=[], calls={}, guide_language="en")
+
+
+# Approval stages: the agency assigns a guide, the guide submits a plan, the agency
+# approves it, and only then can tourists join with the trip's joining code.
+APPROVED="Approved"
+OPEN_FOR_PLANNING=("Awaiting guide plan","Changes requested")
+
+
+def notify(t, audience, kind, text):
+    """Add an in-app notification for "agency", "guide", "tourists" or "tourist:<id>"."""
+    append_recent(t.setdefault("events",[]),dict(id=secrets.token_hex(6),at=int(time.time()),kind=kind,
+                                                 text=str(text)[:300],audience=list(audience)))
 
 
 def append_recent(items, item):
@@ -80,24 +125,96 @@ def clean_stop(place, at, minutes=45, instructions="", kind="Sightseeing"):
                 instructions=str(instructions)[:500],kind=str(kind)[:60],status="Upcoming")
 
 
+def add_stops(t, items):
+    if not isinstance(items,list) or not 1<=len(items)<=100: raise HTTPException(400,"Review the proposed stops")
+    stops=[clean_stop(s.get("place"),s.get("at"),s.get("minutes",45),s.get("instructions",""),s.get("kind","Sightseeing")) for s in items if isinstance(s,dict)]
+    if len(stops)!=len(items): raise HTTPException(400,"Invalid stop")
+    combined={"stops":t["stops"]+stops,"reminders":t["reminders"]}
+    deduplicate_stops(combined)
+    if len(combined["stops"])>100: raise HTTPException(400,"A trip can have at most 100 stops")
+    t["stops"]=sorted(combined["stops"],key=lambda s:s["at"])
+    t["reminders"]=combined["reminders"]
+
+
+def seed_demo():
+    """Fresh sample data showing each stage of the agency → guide → tourist workflow."""
+    agency=next(iter(agencies))
+    now=int(time.time()//300*300)
+    today=date.fromtimestamp(now)
+    day=lambda offset:date.fromordinal(today.toordinal()+offset).isoformat()
+
+    def trip(name, destination, guide, contact, guide_code, start, end, code=None):
+        t=blank(name,agency,guide,contact,destination,start)
+        t.update(destination=destination,start=start,end=end,guide_code=guide_code,demo=True)
+        if code: t["code"]=code
+        return t
+
+    def stops(t, first, plan):
+        for offset,minutes,place,kind,note in plan:
+            t["stops"].append(clean_stop(place,first+offset*60,minutes,note,kind))
+
+    # 1. Live trip: approved, under way, with travellers and an open help alert.
+    jaipur=trip("Jaipur Heritage Trail · Pink City in 2 days","Jaipur","Aditi Sharma","+91 98290 11223",
+                "GUIDE-JAIPUR",day(0),day(1),"JAIPUR")
+    stops(jaipur,now,[
+        (-150,90,"Amber Fort · Suraj Pol gate","Sightseeing","Elephant-free ramp walk; carry water."),
+        (-25,45,"Panna Meena ka Kund stepwell","Sightseeing","Photos from the top steps only."),
+        (35,60,"Laxmi Mishthan Bhandar · Johari Bazaar","Meal","Group lunch, vegetarian thali booked."),
+        (120,90,"City Palace · Virendra Pol entrance","Sightseeing","Tickets are with the guide."),
+        (240,30,"Hawa Mahal · front viewpoint","Meeting Point","Meet across the road at the café."),
+        (1260,60,"Jantar Mantar observatory","Sightseeing","Audio guides available at the gate."),
+        (1350,90,"Bapu Bazaar","Shopping","Free time; meet at the main gate.")])
+    jaipur.update(status="Active",approval=APPROVED,guide_language="hi")
+    for uid,(name,lang) in {"demo-meera":("Meera Iyer","hi"),"demo-arjun":("Arjun Mehta","pa"),"demo-sophie":("Sophie Martin","en")}.items():
+        jaipur["members"].append(name)
+        jaipur["people"][uid]={"name":name,"language":lang,"phone":"","resume":digest(secrets.token_urlsafe(24))}
+    jaipur["help_requests"]["demo-sophie"]=dict(name="Sophie Martin",phone="",opened=now-300,status="Open",share_agency=True,
+        detail="I am at the stepwell exit but cannot see the group.",location=[26.9874,75.8560])
+    notify(jaipur,["guide","agency"],"alert","Help alert: Sophie Martin — I am at the stepwell exit but cannot see the group.")
+    notify(jaipur,["agency"],"join","Meera Iyer, Arjun Mehta and Sophie Martin joined the trip.")
+
+    # 2. Just assigned: the guide has been asked to plan it.
+    goa=trip("Goa Coastal Escape · beaches and forts","Goa","Ravi Naik","+91 98450 12345","GUIDE-GOA",day(10),day(13))
+    notify(goa,["guide"],"assignment","New assignment: Goa Coastal Escape. Plan the itinerary and submit it for approval.")
+
+    # 3. Planned by the guide and waiting for the agency.
+    varanasi=trip("Varanasi Ghats & Temples · spiritual weekend","Varanasi","Kavya Rao","+91 94150 67890",
+                  "GUIDE-VARANASI",day(20),day(21))
+    first=int(time.mktime(date.fromisoformat(day(20)).timetuple()))
+    stops(varanasi,first,[
+        (330,90,"Dashashwamedh Ghat · sunrise boat ride","Sightseeing","Meet at the ghat steps at 5:30 AM."),
+        (480,60,"Kashi Vishwanath Temple","Sightseeing","No phones or bags inside."),
+        (630,60,"Kashi Chat Bhandar","Meal","Try the tamatar chaat."),
+        (1080,75,"Dashashwamedh Ghat · Ganga aarti","Meeting Point","Front rows are reserved for the group."),
+        (1770,120,"Sarnath · Dhamek Stupa","Sightseeing","Museum closes on Fridays.")])
+    varanasi["approval"]="Awaiting agency approval"
+    varanasi["plan_note"]="Sunrise boat ride and evening aarti on day one, Sarnath on day two."
+    notify(varanasi,["agency"],"approval","Kavya Rao submitted the plan for Varanasi Ghats & Temples for approval.")
+
+    # 4. Finished last month.
+    kerala=trip("Kerala Backwaters · Alleppey houseboat","Alappuzha","Joseph Thomas","+91 94470 33445",
+                "GUIDE-KERALA",day(-21),day(-19))
+    first=int(time.mktime(date.fromisoformat(day(-21)).timetuple()))
+    stops(kerala,first,[(600,180,"Alappuzha houseboat jetty","Travel","Board by 10 AM."),
+                        (1500,90,"Marari Beach","Free Time",""),(2040,60,"Kumarakom Bird Sanctuary","Sightseeing","")])
+    kerala.update(status="Completed",approval=APPROVED,members=["Rahul Verma","Ananya Das"])
+    for t in (jaipur,goa,varanasi,kerala):
+        update_clock(t,time.time())
+        save(t)
+
+
 def initialize():
     if demo and not trips():
-        t=blank("Jaipur heritage trail",next(iter(agencies)),"Aditi Sharma","+91 00000 00000 (demo)")
-        t.update(code="JAIPUR",destination="Jaipur",status="Active",members=["Meera","Arjun","Simran"])
-        start=int(time.time()//60*60)+1800
-        for minutes,place in [(0,"Amber Fort · main gate"),(120,"City Palace · courtyard"),(1440,"Hawa Mahal · entrance"),(1620,"Johari Bazaar · south gate")]:
-            t["stops"].append(clean_stop(place,start+minutes*60))
-        save(t)
+        seed_demo()
     for t in trips():
+        # Trips from before the approval workflow were already open to tourists.
+        t.setdefault("approval",APPROVED if t.get("status") in ("Active","Completed") else "Awaiting guide plan")
         for k,v in blank(t["name"],next(iter(agencies)),t["guide"],t["contact"]).items():
             t.setdefault(k,v)
-        if t["code"]=="JAIPUR":
-            t["destination"]=t["destination"] or "Jaipur"
+        if t.get("demo") or t["code"]=="JAIPUR":
             if not demo:
                 t["status"]="Cancelled"
-            elif t["stops"] and t["status"]=="Planning": t["status"]="Active"
-            if demo and not any(e.get("action")=="assign" for e in t["history"]): t["guide_code"]="GUIDE-JAIPUR"
-            elif not demo and t["guide_code"]=="GUIDE-JAIPUR": t["guide_code"]=secrets.token_urlsafe(10)
+                if t["guide_code"].startswith("GUIDE-"): t["guide_code"]=secrets.token_urlsafe(10)
         for s in t["stops"]:
             if "id" not in s: s.update(clean_stop(s["place"],s["at"]))
         deduplicate_stops(t)
@@ -174,10 +291,39 @@ app=FastAPI(lifespan=lifespan)
 app.include_router(router)
 
 
+# F4: security headers on every response (clickjacking + XSS defence-in-depth).
+# Tokens live in sessionStorage and ride in the Authorization header, not cookies,
+# so there is no CSRF surface; the CSP keeps scripts same-origin while allowing the
+# data:/https: images and data:/blob: audio the app and map legitimately use.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "img-src 'self' data: https:; media-src 'self' data: blob:; connect-src 'self'; "
+        "font-src 'self' https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; "
+        "form-action 'self'; frame-ancestors 'none'"
+    ),
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "geolocation=(self), microphone=(self), camera=(), payment=()",
+}
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    for header, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(header, value)
+    return response
+
+
 @app.get("/api/config")
 async def config():
     available=nlu_available()
-    return {"demo":demo,"stt":available or bool(os.getenv("SARVAM_API_KEY")),"tts":available or bool(os.getenv("SARVAM_API_KEY")),"nlu":available,"assistant":available,"push":os.getenv("VAPID_PUBLIC_KEY","")}
+    return {"demo":demo,"stt":available or bool(os.getenv("SARVAM_API_KEY")),"tts":available or bool(os.getenv("SARVAM_API_KEY")),"nlu":available,"assistant":available,"push":os.getenv("VAPID_PUBLIC_KEY",""),
+            "map_tiles":os.getenv("MAP_TILE_URL") or "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            "map_attribution":os.getenv("MAP_TILE_ATTRIBUTION") or "© OpenStreetMap contributors"}
 
 
 @app.post("/api/register")
@@ -204,14 +350,19 @@ async def register(body:dict, request:Request):
 @app.post("/api/session")
 async def login(body:dict, request:Request):
     source=request.client.host if request.client else "local"
-    attempts=failures.pop(source,deque())
-    now=time.monotonic()
-    while attempts and attempts[0]<now-60: attempts.popleft()
-    if attempts: failures[source]=attempts
-    if len(attempts)>=20: raise HTTPException(429,"Too many unsuccessful attempts. Try again in one minute.")
     role=body.get("role")
-    key=str(body.get("key","")).strip()
     if role not in {"agency","guide","tourist"}: raise HTTPException(400,"Choose a dashboard")
+    # F1: scope the brute-force bucket to source IP *and role*, so attacking one
+    # login type cannot lock out valid users of another from the same IP/NAT.
+    bkey=source+"|"+role
+    now=time.monotonic()
+    attempts=failures.pop(bkey,deque())
+    while attempts and attempts[0]<now-60: attempts.popleft()
+    if len(attempts)>=20:
+        failures[bkey]=attempts
+        raise HTTPException(429,"Too many unsuccessful attempts. Try again in one minute.")
+    # A failure re-stores the bucket below; a success leaves it cleared.
+    key=str(body.get("key","")).strip()
     if not key: raise HTTPException(400,"Enter your agency password or access code")
     if key.startswith("WSP-"):
         row = execute("SELECT data FROM registrations WHERE key_hash=? AND role=?", (digest(key),role)).fetchone()
@@ -219,7 +370,7 @@ async def login(body:dict, request:Request):
             profile = json.loads(row[0])
             if role != "agency":
                 trip = get(profile["code"])
-                if not trip or (role == "guide" and trip["guide_code"] != profile["credential"]) or (role == "tourist" and (trip["status"] == "Cancelled" or profile["id"] not in trip["people"])):
+                if not trip or (role == "guide" and trip["guide_code"] != profile["credential"]) or (role == "tourist" and (trip["status"] == "Cancelled" or trip.get("approval") != APPROVED or profile["id"] not in trip["people"])):
                     raise HTTPException(403, "Trip access has ended")
             return {"token": issue(profile)}
     for agency,password in agencies.items():
@@ -231,15 +382,21 @@ async def login(body:dict, request:Request):
         if role=="guide" and secrets.compare_digest(key.encode(),t["guide_code"].encode()):
             return {"token":issue(dict(role=role,code=t["code"],credential=key,id=t["guide"]))}
         if role=="tourist" and key.upper()==t["code"] and t["status"]!="Cancelled":
+            if t.get("approval")!=APPROVED:
+                raise HTTPException(403,"This trip opens for joining once the agency approves the guide's plan.")
             name=str(body.get("name","")).strip()[:80]
             if not name: raise HTTPException(400,"Enter your name")
             resume=str(body.get("resume",""))
             uid=next((i for i,p in t["people"].items() if resume and secrets.compare_digest(p.get("resume",""),digest(resume))),None)
             if not uid:
+                # F2: cap travellers per trip so a leaked code cannot flood the roster.
+                if len(t["people"])>=GROUP_SIZE_LIMIT:
+                    raise HTTPException(403,"This trip has reached its traveller limit. Please contact your guide or agency.")
                 uid=secrets.token_hex(12)
                 resume=secrets.token_urlsafe(24)
                 t["members"].append(name)
                 t["people"][uid]={"resume":digest(resume)}
+                notify(t,["guide","agency"],"join",f"{name} joined {t['name']}.")
             else:
                 name=t["people"][uid]["name"]
             lang=body.get("language","en")
@@ -249,7 +406,7 @@ async def login(body:dict, request:Request):
             await publish(t)
             return {"token":issue(dict(role=role,code=t["code"],name=name,id=uid)),"resume":resume}
     attempts.append(now)
-    failures[source]=attempts
+    failures[bkey]=attempts
     while len(failures)>MAX_LOGIN_CLIENTS:
         failures.popitem(last=False)
     raise HTTPException(403,"Code not recognized. Check your access details.")
@@ -274,12 +431,54 @@ async def listing(user=Depends(identity)):
     return [visible(t,user) for t in trips() if allowed(t,user)]
 
 
+CALL_LIMIT=30
+TURN_LIMIT=200
+
+
+def language_of(t, u, b):
+    lang=b.get("language")
+    if lang in LANGS: return lang
+    return t.get("guide_language","en") if u["role"]=="guide" else t["people"].get(u["id"],{}).get("language","en")
+
+
+def on_call(call, u):
+    return u["role"]=="guide" or (u["role"]=="tourist" and call["tourist"]==u["id"])
+
+
+def start_call(t, u, value, b):
+    """A tourist calls the guide, or the guide calls a named tourist."""
+    if u["role"]=="tourist":
+        uid,name=u["id"],u["name"]
+    else:
+        uid=next((i for i,p in t["people"].items() if i==value or p.get("name","").casefold()==value.casefold()),None) or \
+            next((i for i,p in t["people"].items() if value.casefold() in p.get("name","").casefold()),None)
+        if not uid: raise HTTPException(404,"No traveller with that name on this trip")
+        name=t["people"][uid].get("name","Traveller")
+    for call in t["calls"].values():
+        if call["tourist"]==uid and call["status"]!="ended":
+            call.update(status="ended",ended=int(time.time()))
+    call=dict(id=secrets.token_hex(8),tourist=uid,tourist_name=name,guide=t["guide"],started_by=u["role"],
+              status="ringing",at=int(time.time()),languages={u["role"]:language_of(t,u,b)},turns=[])
+    t["calls"][call["id"]]=call
+    if len(t["calls"])>CALL_LIMIT:
+        for old in sorted(t["calls"].values(),key=lambda c:c["at"])[:len(t["calls"])-CALL_LIMIT]:
+            t["calls"].pop(old["id"],None)
+    if u["role"]=="tourist":
+        notify(t,["guide"],"call",f"{name} is calling you.")
+    else:
+        notify(t,["tourist:"+uid],"call",f"Your guide {t['guide']} is calling you.")
+
+
 def change(t,op,value,b,u):
     uid=u["id"]
     update_text=None
     if op=="assign":
         t.pop("guide_subscription",None)
         t.update(guide=value,contact=str(b.get("contact",""))[:120],guide_code=secrets.token_urlsafe(10))
+        if t.get("approval")!=APPROVED:
+            notify(t,["guide"],"assignment",f"New assignment: {t['name']}. Plan the itinerary and submit it for approval.")
+        else:
+            notify(t,["guide"],"assignment",f"You are now the guide for {t['name']}.")
     elif op=="status":
         if value not in {"Active","Planning","Completed","Cancelled"}: raise HTTPException(400,"Invalid trip status")
         t["status"]=value
@@ -299,17 +498,44 @@ def change(t,op,value,b,u):
         proposals.append(dict(id=secrets.token_hex(12), destination=value, items=sorted(stops, key=lambda i: i["at"]),
                               start=b.get("start"), end=b.get("end")))
     elif op=="approve":
-        items=b.get("items")
-        if not isinstance(items,list) or not 1<=len(items)<=100: raise HTTPException(400,"Review the proposed stops")
-        stops=[clean_stop(s.get("place"),s.get("at"),s.get("minutes",45),s.get("instructions",""),s.get("kind","Sightseeing")) for s in items if isinstance(s,dict)]
-        if len(stops)!=len(items): raise HTTPException(400,"Invalid stop")
-        combined={"stops":t["stops"]+stops,"reminders":t["reminders"]}
-        deduplicate_stops(combined)
-        if len(combined["stops"])>100: raise HTTPException(400,"A trip can have at most 100 stops")
-        t["stops"]=sorted(combined["stops"],key=lambda s:s["at"])
-        t["reminders"]=combined["reminders"]
-        t["status"]="Active"
-        update_text="Itinerary updated"
+        add_stops(t,b.get("items"))
+        # Before approval the guide is still drafting; tourists hear about changes only afterwards.
+        if t.get("approval")==APPROVED:
+            t["status"]="Active"
+            update_text="Itinerary updated"
+    elif op=="plan":
+        # Agency planning: stops stay a draft until the trip is made active.
+        add_stops(t,b.get("items"))
+        if t["status"]=="Active": update_text="Itinerary updated"
+    elif op=="submit_plan":
+        if t.get("approval")==APPROVED: raise HTTPException(400,"This plan is already approved")
+        if not t["stops"]: raise HTTPException(400,"Add stops to the plan before submitting it")
+        t.update(approval="Awaiting agency approval",plan_note=value if value!="submit" else "")
+        notify(t,["agency"],"approval",f"{t['guide']} submitted the plan for {t['name']} ({len(t['stops'])} stops) for approval.")
+    elif op=="approve_plan":
+        if t.get("approval")==APPROVED: raise HTTPException(400,"This plan is already approved")
+        if not t["stops"]: raise HTTPException(400,"The plan has no stops yet")
+        t.update(approval=APPROVED,status="Active",approved_at=int(time.time()))
+        notify(t,["guide"],"approved",f"The agency approved {t['name']}. Tourist joining code: {t['code']}.")
+        notify(t,["agency"],"approved",f"{t['name']} is approved. Share joining code {t['code']} with the travellers.")
+    elif op=="request_changes":
+        if t.get("approval")==APPROVED: raise HTTPException(400,"This plan is already approved")
+        t.update(approval="Changes requested",review_note=value)
+        notify(t,["guide"],"changes",f"The agency asked for changes to {t['name']}: {value}")
+    elif op=="call":
+        start_call(t,u,value,b)
+    elif op in ("answer","hangup"):
+        call=t["calls"].get(value)
+        if not call or not on_call(call,u): raise HTTPException(404,"Call unavailable")
+        if op=="answer":
+            if call["status"]!="ringing": raise HTTPException(400,"This call has ended")
+            call["status"]="active"
+            call["languages"][u["role"]]=language_of(t,u,b)
+        elif call["status"]!="ended":
+            call.update(status="ended",ended=int(time.time()))
+    elif op=="rename":
+        if len(value)>120: raise HTTPException(400,"Use a trip name of up to 120 characters")
+        t["name"]=value
     elif op=="delay":
         if not value.isascii() or not value.isdigit() or not 0<int(value)<=1440: raise HTTPException(400,"Enter 1–1440 minutes")
         future=[s for s in t["stops"] if s["at"]>time.time()]
@@ -318,11 +544,16 @@ def change(t,op,value,b,u):
             s["at"]+=int(value)*60
             s["end"]+=int(value)*60
         update_text=f"Schedule delayed by {value} minutes"
-    elif op=="announce": update_text=value
+        notify(t,["agency"],"delay",f"{t['guide']} delayed {t['name']} by {value} minutes.")
+    elif op=="announce":
+        update_text=value
+        notify(t,["agency"],"announcement",f"{t['guide']} announced: {value}")
     elif op=="help":
         req=dict(name=u["name"],phone=t["people"][uid].get("phone",""),opened=int(time.time()),status="Open")
         req["detail"] = value
-        req["share_agency"] = b.get("shareAgency") is True
+        # Every alert reaches the agency too; the location is still shared with the guide only.
+        req["share_agency"] = True
+        notify(t,["guide","agency"],"alert",f"Help alert: {u['name']} — {value}")
         loc=b.get("location")
         if loc is not None:
             if not isinstance(loc,list) or len(loc)!=2 or not all(type(v) in (int,float) for v in loc) or not (-90<=loc[0]<=90 and -180<=loc[1]<=180): raise HTTPException(400,"Invalid coordinates")
@@ -332,7 +563,10 @@ def change(t,op,value,b,u):
         req=t["help_requests"].get(uid if op=="revoke" else value)
         if req:
             req.pop("location",None)
-            if op=="resolve": req.update(status="Resolved",resolved=int(time.time()),resolved_by=t["guide"])
+            if op=="resolve":
+                req.update(status="Resolved",resolved=int(time.time()),resolved_by=t["guide"])
+                notify(t,["tourist:"+value],"resolved",f"{t['guide']} marked your help request resolved.")
+                notify(t,["agency"],"resolved",f"{t['guide']} resolved the help request from {req['name']}.")
     elif op=="receipt":
         for update in t.get("updates",[]):
             if value=="Update "+str(update["index"]) and uid in update["recipients"] and uid not in update["delivered"]:
@@ -347,7 +581,8 @@ def change(t,op,value,b,u):
         else: t["people"][uid]["subscription"]=sub
     elif op=="language":
         if value not in LANGS: raise HTTPException(400,"Unsupported language")
-        t["people"][uid]["language"]=value
+        if u["role"]=="guide": t["guide_language"]=value
+        else: t["people"][uid]["language"]=value
     elif op=="feedback": t["metrics"]["feedback"][uid]=value=="positive"
     elif op=="attendance": t["metrics"]["attendance"][uid+"/"+str(b.get("stop",""))]=value
     elif op=="coordination":
@@ -363,14 +598,18 @@ def change(t,op,value,b,u):
         append_recent(t["alerts"],update_text)
         append_recent(t.setdefault("updates",[]),dict(
             ready_after=0,index=index,text=update_text,recipients=list(t["people"]),delivered=[],at=int(time.time())))
-    if op in {"approve","delay","status","assign"}:
+    if op in {"approve","plan","rename","delay","status","assign","submit_plan","approve_plan","request_changes"}:
         append_recent(t["history"],dict(by=uid,action=op,description=value,at=int(time.time())))
 
 
 @app.post("/api/action")
 async def action(b:dict,user=Depends(identity)):
+    throttle(user,"action")
     op=b.get("op")
-    permissions={"agency":{"create","create_batch","assign","status"},"guide":{"batch_proposal","subscribe","approve","delay","announce","resolve","voice","conversation","feedback","coordination"},"tourist":{"subscribe","help","revoke","receipt","language","voice","conversation","feedback","attendance"}}
+    permissions={"agency":{"create","create_batch","assign","status","plan","rename","approve_plan","request_changes"},
+                 "guide":{"batch_proposal","subscribe","approve","delay","announce","resolve","voice","conversation","feedback","coordination",
+                          "submit_plan","call","answer","hangup","language"},
+                 "tourist":{"subscribe","help","revoke","receipt","language","voice","conversation","feedback","attendance","call","answer","hangup"}}
     if op not in permissions[user["role"]]: raise HTTPException(403,"Unavailable for this role")
     value=str(b.get("value","")).strip()[:500]
     if not value: raise HTTPException(400,"Enter a value")
@@ -382,11 +621,18 @@ async def action(b:dict,user=Depends(identity)):
         return visible(t,user)
     source_trip = None
     if op=="create":
-        t=blank(value,user["agency"],str(b.get("guide","")),str(b.get("contact","")))
-        t.update(destination=str(b.get("destination","")),start=b.get("start",""),end=b.get("end",""))
+        destination=str(b.get("destination","")).strip()[:120]
+        start,end=b.get("start",""),b.get("end","")
         try:
-            if date.fromisoformat(t["start"])>date.fromisoformat(t["end"]): raise ValueError()
+            if date.fromisoformat(start)>date.fromisoformat(end): raise ValueError()
         except (ValueError,TypeError): raise HTTPException(400,"Enter a valid date range")
+        # A bare destination makes a poor trip name, so give it a descriptive one.
+        name=value if value.casefold()!=destination.casefold() else trip_title(destination,start,end)
+        t=blank(name[:120],user["agency"],str(b.get("guide","")).strip()[:80] or "Guide to be assigned",
+                str(b.get("contact",""))[:120],destination,start)
+        t.update(destination=destination,start=start,end=end)
+        if b.get("items"):
+            add_stops(t,b["items"])
     else:
         t=get(b.get("code"))
         if not t or not allowed(t,user): raise HTTPException(403,"Trip unavailable")
@@ -396,9 +642,11 @@ async def action(b:dict,user=Depends(identity)):
                 raise HTTPException(404, "Batch plan unavailable")
             source_trip = t
             source_trip["batch_proposals"].remove(proposal)
-            t = blank(proposal["destination"] + " group", source_trip["agency"], source_trip["guide"], source_trip["contact"])
+            t = blank(trip_title(proposal["destination"], proposal["start"], proposal["end"]), source_trip["agency"],
+                      source_trip["guide"], source_trip["contact"], proposal["destination"], proposal["start"])
+            # The agency creating a trip from the guide's proposal is its approval.
             t.update(destination=proposal["destination"], start=proposal["start"], end=proposal["end"],
-                     stops=proposal["items"], status="Active")
+                     stops=proposal["items"], status="Active", approval=APPROVED)
         else:
             change(t,op,value,b,user)
     update_clock(t,time.time())
@@ -433,6 +681,7 @@ async def live(socket:WebSocket):
 
 @app.post("/api/trip-question")
 def trip_question(body:dict, user=Depends(identity)):
+    throttle(user,"ai")
     trip = get(user.get("code", ""))
     if not trip or not allowed(trip, user):
         raise HTTPException(403, "Trip unavailable")
@@ -458,6 +707,7 @@ cached_announcement = lru_cache(maxsize=512)(
 
 @app.post("/api/translate")
 def translate(body:dict,user=Depends(identity)):
+    throttle(user,"ai")
     if body.get("source") not in LANGS or body.get("target") not in LANGS or not isinstance(body.get("q"),str) or not 0<len(body["q"])<=2000: raise HTTPException(400,"Check the language and phrase")
     if body["source"] == body["target"]:
         return body["q"]
@@ -468,5 +718,42 @@ def translate(body:dict,user=Depends(identity)):
         if event and event["text"]==body["q"]:
             return cached_announcement(trip["code"], index, body["q"], body["target"])
     return gemini_translate(body["q"], body["source"], body["target"])
+
+@app.post("/api/call-say")
+async def call_say(body:dict, user=Depends(identity)):
+    """One spoken turn on a guide–tourist call, translated into the listener's language."""
+    throttle(user,"ai")
+    if user["role"] not in ("guide","tourist"): raise HTTPException(403,"Calls are between guides and tourists")
+    text=body.get("text")
+    if not isinstance(text,str) or not 0<len(text.strip())<=1000: raise HTTPException(400,"Say a shorter sentence")
+    t=get(user["code"])
+    call=t["calls"].get(body.get("call")) if t else None
+    if not call or not on_call(call,user): raise HTTPException(404,"Call unavailable")
+    if call["status"]!="active": raise HTTPException(400,"The call is not connected")
+    speaker=user["role"]
+    listener="tourist" if speaker=="guide" else "guide"
+    source=language_of(t,user,body)
+    call["languages"][speaker]=source
+    target=call["languages"].get(listener) or (t.get("guide_language","en") if listener=="guide"
+                                              else t["people"].get(call["tourist"],{}).get("language","en"))
+    translation=text.strip()
+    translated=source==target
+    if not translated and nlu_available():
+        with suppress(HTTPException):
+            translation=await asyncio.to_thread(gemini_translate,text.strip(),source,target)
+            translated=True
+    turn=dict(id=secrets.token_hex(6),speaker=speaker,name=t["guide"] if speaker=="guide" else call["tourist_name"],
+              text=text.strip(),language=source,translation=translation,target=target,translated=translated,at=int(time.time()))
+    # Re-read the trip so a translation delay cannot overwrite changes saved meanwhile.
+    t=get(user["code"])
+    call=t["calls"].get(body.get("call"))
+    if not call or call["status"]!="active": raise HTTPException(400,"The call has ended")
+    call["languages"][speaker]=source
+    call["turns"].append(turn)
+    del call["turns"][:-TURN_LIMIT]
+    save(t)
+    await publish(t)
+    return turn
+
 
 app.mount("/",StaticFiles(directory="static",html=True))

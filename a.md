@@ -60,7 +60,37 @@ You asked me to read all the project markdown files before making changes:
 
 ---
 
-## 3. Current Workspace Status
+## 3. Current Workspace Status (2026-11-30)
 
-- `static/style.css` has been rewritten with an initial sidebar, calendar grid, detail panel, and assistant panel layout.
-- The remaining changes in `static/app.js`, `static/index.html`, `static/sw.js`, `providers.py`, `server.py`, and tests have **not** been completed yet because building was paused when you asked for `a.md`.
+All four requirements are implemented. Automated checks pass: 26 Python tests and 15 Node tests.
+
+| Requirement | Status |
+|---|---|
+| A. Sidebar per role | Done. Agency, guide and tourist each get their own sections. Clicking a section, saying it (“open metrics”), or asking the assistant opens it. |
+| B. Colour-coded calendar | Done. Month, week and day views. Week and day views use hourly time slots. Blocks show start, end and duration. Each block's left edge shows its status: Ongoing, Upcoming, Planning/draft, Completed or Cancelled. Its tint shows the activity category: Sightseeing, Meal, Shopping, Travel, Meeting Point, Free Time or Help Alert. The calendar also has a colour key, today highlight, status summary cards and a click-to-open event detail. Each role sees only the trips it is allowed to see. |
+| C. Gemini assistant | Done. It answers using live trip data, asks follow-up questions for missing details, and can act on any section from any tab. If the primary model is busy or slow, it tries the models in `GEMINI_FALLBACK_MODELS` in order. Replies are constrained with a JSON schema. |
+| D. Voice operation | Done. Role choice, sign-in and registration work by voice. So do section and calendar navigation (“next week”, “day view”, “2026-12-07”) and all form actions, each confirmed by voice. Hands-free mode reads replies aloud (Sarvam, Gemini, or the device voice). Typed controls remain as a fallback. |
+
+Still open: physical-microphone and audible-output checks from `WISPER_VOICE_QA.md`.
+
+The visual design now follows `design.md`:
+- earthy palette and paper-toned surfaces
+- full-page scenic background with a bus driving across the welcome screen
+- calm microphone that becomes an animated orb only while listening
+- trip overview card and a central route with alternating stop cards. The bus marker is placed by completed stops plus the active stop's elapsed time.
+- reduced-motion support and visible keyboard focus
+
+Later additions:
+- **Agent mode.** The assistant turns an instruction into steps on screen and runs them after you confirm. It can create a fully planned trip with real stops, add stops, rename, assign a guide, set status, delay, announce, or open a screen.
+- **Names and codes.** New trips get meaningful names and readable joining codes.
+- **Trip details.** Clicking a trip on the calendar opens a drawer with Overview, Itinerary, Guide & contact, Help & alerts, and Ask Wisper tabs.
+- **Live map.** A new section in every role's sidebar shows the current status of each plan on an OpenStreetMap map, with route progress and the bus position.
+
+Latest round:
+- **Approval workflow.** The agency assigns a guide, the guide plans and submits, the agency approves, and then the tourist code is issued. The server refuses tourist joins before approval.
+- **Alerts.** Tourist alerts notify both the agency and the guide. A notification bell, spoken alerts and banners cover alerts, approvals, assignments and calls.
+- **Live call.** Guides and tourists can call each other. Each speaks their own language, and Wisper translates and reads every sentence aloud.
+- **Layout.** The assistant and its full history live in the left sidebar under the navigation. Surfaces are translucent, and forms sit under “Manual controls” so voice comes first.
+- **Demo data.** The old data was removed and four fresh demo trips seeded, one per workflow stage.
+
+Note: `TECH_STACK.md` asks for a black-and-white UI. `design.md` and this file are newer, so the app follows them.

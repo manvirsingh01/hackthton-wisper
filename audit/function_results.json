@@ -1,0 +1,152 @@
+[
+  [
+    "Agency: create trip (descriptive name + readable code)",
+    true,
+    "code=MYSORE-07DEC-CDWMVVGH"
+  ],
+  [
+    "Agency: new trip starts awaiting guide plan",
+    true,
+    "Awaiting guide plan"
+  ],
+  [
+    "Agency: assign guide (new guide code)",
+    true,
+    "guide_code set=True"
+  ],
+  [
+    "Guide: sign in with issued code",
+    true,
+    ""
+  ],
+  [
+    "Guide: add/plan stops",
+    true,
+    "2 stops"
+  ],
+  [
+    "Guide: planning does not auto-activate before approval",
+    true,
+    "Awaiting guide plan"
+  ],
+  [
+    "Guide: submit plan for approval",
+    true,
+    "Awaiting agency approval"
+  ],
+  [
+    "Agency: request changes",
+    true,
+    "Add a lunch stop"
+  ],
+  [
+    "Agency: approve plan -> trip active + code issued",
+    true,
+    "status=Active"
+  ],
+  [
+    "Tourist: join approved trip",
+    true,
+    ""
+  ],
+  [
+    "Tourist: set language",
+    true,
+    "hi"
+  ],
+  [
+    "Guide: announcement",
+    true,
+    ""
+  ],
+  [
+    "Guide: delay cascades to upcoming stops",
+    true,
+    ""
+  ],
+  [
+    "Translation preserves clock time",
+    true,
+    "\u0917\u0947\u091f 1 \u092a\u0930 4:30 PM \u092e\u093f\u0932\u0947\u0902"
+  ],
+  [
+    "Alert: guide notified with location",
+    true,
+    ""
+  ],
+  [
+    "Alert: agency notified without location",
+    true,
+    ""
+  ],
+  [
+    "Alert: notification event raised",
+    true,
+    ""
+  ],
+  [
+    "Guide: resolve alert",
+    true,
+    ""
+  ],
+  [
+    "Tourist: start call to guide",
+    true,
+    ""
+  ],
+  [
+    "Guide: answer call",
+    true,
+    ""
+  ],
+  [
+    "Call: tourist speech translated to guide's language",
+    true,
+    "\u2192 I am near the market"
+  ],
+  [
+    "Call: guide speech translated to tourist's language",
+    true,
+    "\u2192 \u0935\u0939\u0940\u0901 \u0930\u0941\u0915\u094b, \u092e\u0948\u0902 \u0906 \u0930\u0939\u093e \u0939\u0942\u0901"
+  ],
+  [
+    "Map: geocode returns stop coordinates",
+    true,
+    "source=OpenStreetMap Nominatim"
+  ],
+  [
+    "Tourist: feedback",
+    true,
+    ""
+  ],
+  [
+    "Tourist: attendance",
+    true,
+    ""
+  ],
+  [
+    "Guide: coordination metrics",
+    true,
+    ""
+  ],
+  [
+    "Agency: set status",
+    true,
+    ""
+  ],
+  [
+    "Agency: rename trip",
+    true,
+    ""
+  ],
+  [
+    "PROBE unlimited-join: no cap on travellers per trip",
+    true,
+    "added 10 fake travellers with only the code \u2014 NO CAP (finding)"
+  ],
+  [
+    "PROBE action-flood: no per-action rate limit",
+    true,
+    "15/15 rapid actions accepted in 0.0s (finding)"
+  ]
+]
