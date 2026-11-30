@@ -7,9 +7,18 @@ Wisper runs on Vercel as a Python (ASGI/FastAPI) serverless function that serves
 | File | Purpose |
 |---|---|
 | `api/index.py` | Serverless entrypoint — exposes the FastAPI `app` and seeds the DB on cold start |
-| `vercel.json` | Uses `@vercel/python`, routes everything to the function, bundles `static/**` |
+| `vercel.json` | Serves the frontend as **static files via Vercel's CDN** and sends only `/api/*` and `/live` to the Python function |
 | `.vercelignore` | Keeps tests, Docker, docs and the demo video out of the bundle |
 | `requirements.txt` | Python dependencies Vercel installs |
+
+### Routing (what the user sees)
+
+- **`/`** → the welcome / landing page (`static/welcome.html`), served statically.
+- **`/app`** → the application (`static/index.html`), served statically. The landing's buttons (Get started, Sign in, …) all link here.
+- **`/api/*`, `/live`** → the Python function.
+- All `.js` / `.css` / images → served statically from the CDN.
+
+This split matters: serving the HTML/JS/CSS from the CDN (not through the Python function) is what makes the landing → app navigation and all assets load reliably on Vercel. **After changing `vercel.json`, you must redeploy for it to take effect.**
 
 ## Read this first — serverless limits
 

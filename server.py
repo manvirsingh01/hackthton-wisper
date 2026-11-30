@@ -777,4 +777,7 @@ async def application():
     return FileResponse(os.path.join(STATIC_DIR,"index.html"))
 
 
-app.mount("/",StaticFiles(directory=STATIC_DIR,html=True))
+# On Vercel the static assets are served by the CDN (see vercel.json) and the
+# directory may not ship with the function bundle, so only mount it when present.
+if os.path.isdir(STATIC_DIR):
+    app.mount("/",StaticFiles(directory=STATIC_DIR,html=True))

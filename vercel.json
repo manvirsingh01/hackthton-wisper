@@ -5,13 +5,16 @@
     {
       "src": "api/index.py",
       "use": "@vercel/python",
-      "config": {
-        "maxLambdaSize": "48mb",
-        "includeFiles": "static/**"
-      }
-    }
+      "config": { "maxLambdaSize": "48mb", "includeFiles": "static/**" }
+    },
+    { "src": "static/**", "use": "@vercel/static" }
   ],
   "routes": [
+    { "src": "/api/(.*)", "dest": "api/index.py" },
+    { "src": "/live", "dest": "api/index.py" },
+    { "src": "/", "dest": "/static/welcome.html" },
+    { "src": "/app/?", "dest": "/static/index.html" },
+    { "src": "/(.+\\.(?:js|mjs|css|html|svg|png|jpg|jpeg|gif|ico|json|txt|map|webmanifest|woff|woff2))$", "dest": "/static/$1" },
     { "src": "/(.*)", "dest": "api/index.py" }
   ]
 }
