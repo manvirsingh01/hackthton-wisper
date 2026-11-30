@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import date
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
-from starlette.responses import Response
+from starlette.responses import FileResponse, Response
 from access import allowed, authenticate, identity, throttle, visible
 from push import deliver, subscription_valid
 from providers import gemini_json, gemini_translate, nlu_available, router
@@ -764,4 +764,17 @@ async def call_say(body:dict, user=Depends(identity)):
 # Absolute path so the static mount works regardless of the process working
 # directory (Vercel invokes the function from a different CWD).
 STATIC_DIR=os.path.join(os.path.dirname(os.path.abspath(__file__)),"static")
+
+
+@app.get("/")
+async def landing():
+    # The welcome/landing page is the starting point; the app lives at /app.
+    return FileResponse(os.path.join(STATIC_DIR,"welcome.html"))
+
+
+@app.get("/app")
+async def application():
+    return FileResponse(os.path.join(STATIC_DIR,"index.html"))
+
+
 app.mount("/",StaticFiles(directory=STATIC_DIR,html=True))
