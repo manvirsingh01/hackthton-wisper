@@ -281,10 +281,15 @@ async def scheduler():
 @asynccontextmanager
 async def lifespan(app):
     initialize()
-    task=asyncio.create_task(scheduler())
+    # Serverless platforms (e.g. Vercel) freeze the process between requests, so a
+    # long-running background loop cannot run there. Skip it when VERCEL is set.
+    task=None
+    if not os.getenv("VERCEL") and os.getenv("WISPER_SCHEDULER","1")!="0":
+        task=asyncio.create_task(scheduler())
     yield
-    task.cancel()
-    with suppress(asyncio.CancelledError): await task
+    if task:
+        task.cancel()
+        with suppress(asyncio.CancelledError): await task
 
 
 app=FastAPI(lifespan=lifespan)
@@ -756,4 +761,7 @@ async def call_say(body:dict, user=Depends(identity)):
     return turn
 
 
-app.mount("/",StaticFiles(directory="static",html=True))
+# Absolute path so the static mount works regardless of the process working
+# directory (Vercel invokes the function from a different CWD).
+STATIC_DIR=os.path.join(os.path.dirname(os.path.abspath(__file__)),"static")
+app.mount("/",StaticFiles(directory=STATIC_DIR,html=True))

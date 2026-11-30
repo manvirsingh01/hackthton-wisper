@@ -29,6 +29,23 @@
     }, { passive: true });
   }
 
+  // bus drives forward across the screen as you scroll (after its entrance)
+  const bus = document.getElementById('bus');
+  const hero = document.querySelector('.hero');
+  if (!reduce && bus && hero) {
+    const PARK_X = -120, EXIT_X = 1520, Y = 250;
+    let parked = false;
+    const place = () => {
+      const range = Math.max(hero.offsetHeight - 160, 400);
+      const p = Math.min(Math.max(scrollY / range, 0), 1);
+      bus.style.transform = `translate(${PARK_X + p * (EXIT_X - PARK_X)}px, ${Y}px)`;
+    };
+    const start = () => { if (parked) return; parked = true; bus.style.animation = 'none'; place(); };
+    bus.addEventListener('animationend', start);
+    setTimeout(start, 2300); // fallback if the entrance animationend never fires
+    addEventListener('scroll', () => { if (parked) requestAnimationFrame(place); }, { passive: true });
+  }
+
   // deterministic waveform
   function buildWave(el, bars = 40, seed = 7) {
     let s = seed; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;

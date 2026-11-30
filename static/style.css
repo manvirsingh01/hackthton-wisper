@@ -351,7 +351,7 @@ button.trip-block:hover{filter:brightness(1.08)}
 .agent-plan{margin:0 12px 8px}
 
 /* Glass surfaces everywhere */
-.topbar{background:rgba(228,241,235,.5);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);border-bottom:1px solid rgba(200,211,197,.6)}
+.topbar{position:relative;z-index:60;background:rgba(228,241,235,.5);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);border-bottom:1px solid rgba(200,211,197,.6)}
 .topbar select{min-height:38px}
 .section-card,.trip-overview,.journey,.calendar-legend,.event-detail,.stat-card,.draft,.calendar-grid,.week-grid,.day-timeline,.map-status,.map-panel,.approval-card,.call-card{backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur)}
 .section-card{background:transparent;border:0;box-shadow:none;padding:0}
@@ -369,7 +369,7 @@ button.big{min-height:56px!important;font-size:16px;padding:12px 22px!important;
 .bell-wrap{position:relative}
 .bell{position:relative;width:42px;height:42px;border:1px solid var(--line);border-radius:12px;background:rgba(245,236,217,.75);font-size:18px;cursor:pointer}
 .bell .count{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:var(--terracotta);color:var(--oat);font-size:11px;font-weight:800;display:grid;place-items:center}
-.notif-panel{position:absolute;right:0;top:50px;z-index:120;width:min(380px,calc(100vw - 32px));max-height:70vh;overflow-y:auto;padding:12px;border-radius:18px;background:var(--glass-strong);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);border:1px solid var(--line);box-shadow:var(--shadow)}
+.notif-panel{position:absolute;right:0;top:50px;z-index:150;width:min(380px,calc(100vw - 32px));max-height:70vh;overflow-y:auto;padding:12px;border-radius:18px;background:var(--glass-strong);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);border:1px solid var(--line);box-shadow:var(--shadow)}
 .notif-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
 .notif-head button{border:0;background:none;font-size:20px;cursor:pointer;color:var(--forest)}
 .notif-panel ol{list-style:none;display:grid;gap:6px}

@@ -1,0 +1,32 @@
+# Keep the Vercel function bundle small — ship only what the app needs at runtime.
+.git/
+.github/
+.vscode/
+.DS_Store
+__pycache__/
+**/__pycache__/
+*.pyc
+
+# Tests, local DBs, Docker, node
+tests/
+node_modules/
+*.sqlite
+*.sqlite-*
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# Docs and heavy artifacts (not needed at runtime)
+audit/
+all md/
+*.md
+WISPER_DESIGN_SPEC.md
+WISPER_PROJECT_HISTORY.md
+WISPER_VOICE_QA.md
+design.md
+a.md
+
+# Local secrets (set these in the Vercel dashboard instead)
+.env
+.env.*
+!.env.example

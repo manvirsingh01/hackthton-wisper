@@ -10,7 +10,10 @@ if url:
     import psycopg
     db = psycopg.connect(url, autocommit=True)
 else:
-    db = sqlite3.connect(os.getenv("WISPER_DB", "trips.sqlite"), isolation_level=None, check_same_thread=False)
+    # On a serverless host the bundle is read-only; only /tmp is writable (and
+    # ephemeral per instance). Use it as a fallback so a keyless demo still runs.
+    default_db = "/tmp/wisper.sqlite" if os.getenv("VERCEL") else "trips.sqlite"
+    db = sqlite3.connect(os.getenv("WISPER_DB", default_db), isolation_level=None, check_same_thread=False)
 
 
 def execute(sql, params=()):
