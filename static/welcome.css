@@ -42,8 +42,11 @@ h1,h2,h3,.display{font-family:var(--font-display);color:var(--forest-900);font-w
 .logo{display:inline-flex;align-items:center;gap:8px;text-decoration:none;color:var(--forest-900)}
 .logo__mark{width:28px;height:28px}
 .logo__word{font-family:var(--font-display);font-weight:800;font-size:24px;letter-spacing:-.04em}
+.logo__text{display:flex;flex-direction:column;line-height:1}
+.logo__tag{font-family:var(--font-hand);font-size:13px;font-weight:600;color:var(--terracotta-600);transform:rotate(-4deg);transform-origin:left center;margin-top:-1px}
 .logo--on-dark{color:var(--cream-100)}
 .logo--on-dark .logo__word{color:var(--cream-100)}
+.logo--on-dark .logo__tag{color:var(--saffron-500)}
 
 .btn{--h:48px;display:inline-flex;align-items:center;justify-content:center;gap:10px;height:var(--h);padding:0 22px;border-radius:var(--r-pill);font-weight:600;font-size:15px;text-decoration:none;border:1.5px solid var(--forest-900);transition:transform var(--dur-fast) var(--ease-out),background var(--dur),box-shadow var(--dur)}
 .btn--primary{background:var(--forest-900);color:var(--cream-100)}

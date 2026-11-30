@@ -457,3 +457,8 @@ button.big{min-height:56px!important;font-size:16px;padding:12px 22px!important;
   .scenery-bus{transform:translateX(560px)}
   .orb-waves{display:none}
 }
+
+/* "for travel" tagline under the Wisper wordmark */
+.brand{display:inline-flex;flex-direction:column;line-height:1.05}
+.brand-tag{font-family:'Caveat',cursive;font-weight:600;font-size:14px;color:var(--terracotta);transform:rotate(-4deg);transform-origin:left center;margin-top:-1px;letter-spacing:.3px}
+.login-header .brand strong{line-height:1}
