@@ -215,6 +215,9 @@ def initialize():
     if demo and not trips():
         seed_demo()
     for t in trips():
+        # Only write a trip back if migration actually changed it. After the first
+        # run this loop does no writes, so cold starts stay fast on serverless.
+        before=json.dumps(t,sort_keys=True)
         # Trips from before the approval workflow were already open to tourists.
         t.setdefault("approval",APPROVED if t.get("status") in ("Active","Completed") else "Awaiting guide plan")
         for k,v in blank(t["name"],next(iter(agencies)),t["guide"],t["contact"]).items():
@@ -240,7 +243,8 @@ def initialize():
             len(t["alerts"]),
             max((event.get("index",0) for event in t["updates"]),default=0),
         )
-        save(t)
+        if json.dumps(t,sort_keys=True)!=before:
+            save(t)
 
 
 async def publish(t):
@@ -335,6 +339,7 @@ async def security_headers(request, call_next):
 async def config():
     available=nlu_available()
     return {"demo":demo,"stt":available or bool(os.getenv("SARVAM_API_KEY")),"tts":available or bool(os.getenv("SARVAM_API_KEY")),"nlu":available,"assistant":available,"push":os.getenv("VAPID_PUBLIC_KEY",""),
+            "realtime":not bool(os.getenv("VERCEL")),
             "map_tiles":os.getenv("MAP_TILE_URL") or "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
             "map_attribution":os.getenv("MAP_TILE_ATTRIBUTION") or "© OpenStreetMap contributors"}
 

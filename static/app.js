@@ -324,8 +324,11 @@ function App() {
                 };
             }
             refresh();
-            connect();
-            return () => { active = false; clearTimeout(retry); socket.close(); };
+            // Serverless hosts (Vercel) have no WebSockets; skip it so the app
+            // doesn't churn through failed reconnects. Data refreshes on each action.
+            if(config.realtime !== false) connect();
+            else { const poll = setInterval(refresh, 20000); return () => { active = false; clearInterval(poll); }; }
+            return () => { active = false; clearTimeout(retry); socket?.close(); };
         },
         [account]
     );
