@@ -7,9 +7,27 @@ async function recordSpeech(token, language, onResult, onError, onEnd) {
     const stop = () => { if (recorder.state !== 'inactive')
         recorder.stop(); };
     const timer = setTimeout(stop, 20000);
+    // End a conversational turn after the speaker pauses. The time limit also
+    // covers noisy rooms and browsers without a working audio analyser.
+    let context, poll;
+    try {
+        context = new AudioContext();
+        const analyser = context.createAnalyser();
+        context.createMediaStreamSource(stream).connect(analyser);
+        const samples = new Float32Array(analyser.fftSize);
+        let lastSpeech = 0;
+        poll = setInterval(() => {
+            analyser.getFloatTimeDomainData(samples);
+            const rms = Math.sqrt(samples.reduce((sum, n) => sum + n*n, 0) / samples.length);
+            if(rms > 0.018) lastSpeech = performance.now();
+            else if(lastSpeech && performance.now() - lastSpeech > 1400) stop();
+        }, 120);
+    } catch { /* Manual stop and the recording limit remain available. */ }
     recorder.ondataavailable = e => chunks.push(e.data);
     recorder.onstop = async () => {
         clearTimeout(timer);
+        clearInterval(poll);
+        context?.close().catch(() => {});
         stream.getTracks().forEach(t => t.stop());
         try {
             if (cancelled)

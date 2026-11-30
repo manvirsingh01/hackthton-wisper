@@ -177,7 +177,7 @@ app.include_router(router)
 @app.get("/api/config")
 async def config():
     available=nlu_available()
-    return {"demo":demo,"stt":available,"tts":available,"nlu":available,"assistant":available,"push":os.getenv("VAPID_PUBLIC_KEY","")}
+    return {"demo":demo,"stt":available or bool(os.getenv("SARVAM_API_KEY")),"tts":available or bool(os.getenv("SARVAM_API_KEY")),"nlu":available,"assistant":available,"push":os.getenv("VAPID_PUBLIC_KEY","")}
 
 
 @app.post("/api/register")
@@ -283,6 +283,21 @@ def change(t,op,value,b,u):
     elif op=="status":
         if value not in {"Active","Planning","Completed","Cancelled"}: raise HTTPException(400,"Invalid trip status")
         t["status"]=value
+    elif op=="batch_proposal":
+        items = b.get("items")
+        if not isinstance(items, list) or not 1 <= len(items) <= 30 or not all(isinstance(i, dict) for i in items):
+            raise HTTPException(400, "Review the new batch itinerary")
+        stops = [clean_stop(i.get("place"), i.get("at"), i.get("minutes"), i.get("instructions", ""), i.get("kind", "Sightseeing")) for i in items]
+        proposals = t.setdefault("batch_proposals", [])
+        if len(proposals) >= 50:
+            raise HTTPException(400, "Review pending batch plans first")
+        try:
+            if date.fromisoformat(b["start"]) > date.fromisoformat(b["end"]):
+                raise ValueError()
+        except (ValueError, TypeError, KeyError):
+            raise HTTPException(400, "Check the batch dates") from None
+        proposals.append(dict(id=secrets.token_hex(12), destination=value, items=sorted(stops, key=lambda i: i["at"]),
+                              start=b.get("start"), end=b.get("end")))
     elif op=="approve":
         items=b.get("items")
         if not isinstance(items,list) or not 1<=len(items)<=100: raise HTTPException(400,"Review the proposed stops")
@@ -306,6 +321,8 @@ def change(t,op,value,b,u):
     elif op=="announce": update_text=value
     elif op=="help":
         req=dict(name=u["name"],phone=t["people"][uid].get("phone",""),opened=int(time.time()),status="Open")
+        req["detail"] = value
+        req["share_agency"] = b.get("shareAgency") is True
         loc=b.get("location")
         if loc is not None:
             if not isinstance(loc,list) or len(loc)!=2 or not all(type(v) in (int,float) for v in loc) or not (-90<=loc[0]<=90 and -180<=loc[1]<=180): raise HTTPException(400,"Invalid coordinates")
@@ -353,7 +370,7 @@ def change(t,op,value,b,u):
 @app.post("/api/action")
 async def action(b:dict,user=Depends(identity)):
     op=b.get("op")
-    permissions={"agency":{"create","assign","status"},"guide":{"subscribe","approve","delay","announce","resolve","voice","conversation","feedback","coordination"},"tourist":{"subscribe","help","revoke","receipt","language","voice","conversation","feedback","attendance"}}
+    permissions={"agency":{"create","create_batch","assign","status"},"guide":{"batch_proposal","subscribe","approve","delay","announce","resolve","voice","conversation","feedback","coordination"},"tourist":{"subscribe","help","revoke","receipt","language","voice","conversation","feedback","attendance"}}
     if op not in permissions[user["role"]]: raise HTTPException(403,"Unavailable for this role")
     value=str(b.get("value","")).strip()[:500]
     if not value: raise HTTPException(400,"Enter a value")
@@ -363,6 +380,7 @@ async def action(b:dict,user=Depends(identity)):
         t=get(record[0])
         if not allowed(t,user): raise HTTPException(403,"Trip unavailable")
         return visible(t,user)
+    source_trip = None
     if op=="create":
         t=blank(value,user["agency"],str(b.get("guide","")),str(b.get("contact","")))
         t.update(destination=str(b.get("destination","")),start=b.get("start",""),end=b.get("end",""))
@@ -372,16 +390,30 @@ async def action(b:dict,user=Depends(identity)):
     else:
         t=get(b.get("code"))
         if not t or not allowed(t,user): raise HTTPException(403,"Trip unavailable")
-        change(t,op,value,b,user)
+        if op == "create_batch":
+            proposal = next((p for p in t.get("batch_proposals", []) if p["id"] == value), None)
+            if not proposal:
+                raise HTTPException(404, "Batch plan unavailable")
+            source_trip = t
+            source_trip["batch_proposals"].remove(proposal)
+            t = blank(proposal["destination"] + " group", source_trip["agency"], source_trip["guide"], source_trip["contact"])
+            t.update(destination=proposal["destination"], start=proposal["start"], end=proposal["end"],
+                     stops=proposal["items"], status="Active")
+        else:
+            change(t,op,value,b,user)
     update_clock(t,time.time())
     execute("BEGIN")
     try:
+        if source_trip:
+            save(source_trip)
         save(t)
         if rid: execute("INSERT INTO requests VALUES (?,?)",(rid,t["code"]))
         execute("COMMIT")
     except Exception:
         execute("ROLLBACK")
         raise
+    if source_trip:
+        await publish(source_trip)
     await publish(t)
     return visible(t,user)
 

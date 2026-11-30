@@ -3,12 +3,12 @@ const fs = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function mount(platform, account = null, supported = true) {
+function mount(platform, account = null, supported = true, trips = []) {
     const state = [], refs = [], handlers = {};
     let stateIndex, refIndex, tree, microphone, effects;
     const context = {
         navigator: {platform}, localStorage: {lang: 'en'},
-        sessionStorage: {getItem: key => key === 'account' ? JSON.stringify(account) : null},
+        sessionStorage: {getItem: key => key === 'account' ? JSON.stringify(account) : key === 'itineraries' ? JSON.stringify(trips) : null},
         document: {querySelector: () => ({})},
         window: {
             SpeechRecognition: supported ? class {
@@ -87,3 +87,19 @@ test('voice-first dashboard reveals typed requests when capture is unavailable',
     app.render();
     assert.equal(app.find(typedRequest), undefined);
 });
+
+for (const role of ['agency', 'guide', 'tourist']) {
+    test(role + ' opens its calendar and retains access to other sections', () => {
+        const trip = {code:'TEST', name:'City tour', stops:[], alerts:[], contact:'', guide:'Pat',
+            members:[], history:[], metrics:{}, receipts:{}, reminders:[]};
+        const app = mount('MacIntel', {role, token:'test'}, true, [trip]);
+        assert.ok(app.find(node => node.props?.['data-assistant-trip'] === trip.code));
+        assert.ok(app.find(node => node.props?.className === 'calendar-grid'));
+        const section = role === 'agency' ? 'trips' : 'itinerary';
+        assert.equal(app.find(node => node.props?.['data-section'] === section).props.hidden, true);
+        const title = {agency:'Trips & creation', guide:'Itinerary & planning', tourist:'Itinerary & next stop'}[role];
+        app.find(node => node.type === 'button' && node.children.some(child => child?.children?.includes(title))).props.onClick();
+        app.render();
+        assert.equal(app.find(node => node.props?.['data-section'] === section).props.hidden, false);
+    });
+}

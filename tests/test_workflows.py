@@ -52,6 +52,28 @@ class Workflows(unittest.TestCase):
         self.action(agency, trip["code"], "assign", "Replacement")
         self.assertEqual(self.client.post("/api/session", json=dict(role="guide", key=guide_key)).status_code, 403)
 
+    def test_assistant_batch_and_shared_help(self):
+        key = self.client.post("/api/register", json={"role":"agency", "name":"Travel desk"}).json()["key"]
+        agency = self.login("agency", key)
+        trip = self.action(agency, None, "create", "Assigned trip", guide="Guide",
+                           start="2026-12-01", end="2026-12-01").json()
+        code = trip["code"]
+        guide = self.login("guide", trip["guide_code"])
+        tourist = self.login("tourist", code)
+        self.action(tourist, code, "help", "Feeling unwell near the gate", location=[28,77], shareAgency=True)
+        shared = self.client.get("/api/trips", headers=agency).json()[0]["help_requests"]
+        self.assertEqual(next(iter(shared.values()))["detail"], "Feeling unwell near the gate")
+        items = [dict(place="Delhi Fort", at=1796115600, minutes=45)]
+        draft = self.action(guide, code, "batch_proposal", "Delhi", items=items,
+                            start="2026-12-01", end="2026-12-01").json()
+        self.assertEqual(draft["stops"], [])
+        proposal = draft["batch_proposals"][0]["id"]
+        self.assertEqual(self.action(guide, code, "create_batch", proposal).status_code, 403)
+        created = self.action(agency, code, "create_batch", proposal).json()
+        self.assertNotEqual(created["code"], code)
+        self.assertEqual(created["stops"][0]["place"], "Delhi Fort")
+        self.assertEqual(self.action(agency, code, "create_batch", proposal).status_code, 404)
+
     def test_trip_lifecycle(self):
         agency=self.login("agency","alpha")
         other=self.login("agency","beta")

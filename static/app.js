@@ -114,6 +114,9 @@ function App() {
     const idle = useRef(null), flushing = useRef(false), activeToken = useRef(account?.token);
     activeToken.current = account?.token;
     const [manual, setManual] = useState(false);
+    const [activeTab, setActiveTab] = useState('calendar');
+    const [calendarView, setCalendarView] = useState('month');
+    const [calendarCursor, setCalendarCursor] = useState(new Date());
     const recognition = useRef(null), receipts = useRef(new Set()), previousAlerts = useRef(null);
     const trip = trips.find(t => t.code === code) || trips[0], next = trip?.stops.find(s => s.kind === 'Meeting Point' && s.at * 1000 > now) || trip?.stops.find(s => s.at * 1000 > now), words = phrases[lang];
     const label = value => lang === 'hi' ? hindiLabels[value] || value : value;
@@ -122,25 +125,76 @@ function App() {
     const time = n => new Intl.DateTimeFormat(dateLocale, { hour: '2-digit', minute: '2-digit' }).format(new Date(n * 1000));
     const dateOnly = value => value ? new Intl.DateTimeFormat(dateLocale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(value + 'T12:00:00Z')) : '';
     const tripLabel = t => [t.name, t.destination, [dateOnly(t.start), dateOnly(t.end)].filter(Boolean).join(' – '), label(t.status)].filter(Boolean).join(' · ');
+    const thread = account ? account.token + '/' + (trip?.code || '') : '';
+    const activeThread = useRef(thread);
+    activeThread.current = thread;
+    const chats = useRef(stored('assistantChats', {}));
+    const [, renderChat] = useState(0);
+    const chatLog = useRef(null);
+    const [handsFree, setHandsFree] = useState(false);
+    const playback = useRef(null), autoListen = useRef(null), speechSequence = useRef(0);
+    autoListen.current = () => {
+        if(handsFree && account && !recognition.current && !voiceBusy.current) mic(voiceTask);
+    };
+    function stopPlayback() {
+        speechSequence.current++;
+        playback.current?.pause();
+        playback.current = null;
+        window.speechSynthesis?.cancel();
+    }
+    useEffect(() => {
+        setHandsFree(false);
+        stopPlayback();
+    }, [thread]);
+    const turns = chats.current[thread] || [];
+    useEffect(() => {
+        if(chatLog.current) chatLog.current.scrollTop = chatLog.current.scrollHeight;
+    }, [turns]);
+    function remember(role, text) {
+        if(!thread || activeThread.current !== thread) return;
+        chats.current[thread] = [...(chats.current[thread] || []), {role, text}].slice(-60);
+        try { sessionStorage.setItem('assistantChats', JSON.stringify(chats.current)); } catch {}
+        renderChat(count => count + 1);
+    }
     async function speak(text, language = lang) {
+        if(thread && activeThread.current !== thread) return;
+        stopPlayback();
+        const sequence = speechSequence.current;
+        const finished = () => {
+            if(thread && activeThread.current === thread && sequence === speechSequence.current)
+                autoListen.current();
+        };
+        remember('assistant', text);
         status(text); if(config.tts && account) {
             try {
                 const audio = await api('speech', account.token, { mode: 'speak', language, text });
-                await new Audio('data:audio/wav;base64,' + audio).play();
+                if(activeThread.current !== thread || sequence !== speechSequence.current) return;
+                const player = new Audio('data:audio/wav;base64,' + audio);
+                playback.current = player;
+                player.onended = finished;
+                await player.play();
                 return;
             }
-            catch(e) { status('Gemini speech unavailable: ' + e.message); return; }
-        } if(window.speechSynthesis) {
+            catch { /* Try the device voice when hosted playback fails. */ }
+        }
+        if(activeThread.current !== thread || sequence !== speechSequence.current) return;
+        if(window.speechSynthesis) {
             const u = new SpeechSynthesisUtterance(text);
             u.lang = language + '-IN';
+            u.onend = finished;
             speechSynthesis.speak(u);
         }
     }
-    function leave() { if(account) api("logout", account.token, {}).catch(() => { }); clearTimeout(idle.current); setConversation(false); setBanner(''); sessionStorage.removeItem('pending'); recognition.current?.abort(); recognition.current = null; listen(false); setManual(false); window.speechSynthesis?.cancel(); sessionStorage.removeItem('account'); sessionStorage.removeItem('itineraries'); setAccount(null); setTrips([]); setCode(''); setRole(''); setPlan(null); setCmd(''); status(''); receipts.current.clear(); previousAlerts.current = null; }
+    function leave() { chats.current = {}; sessionStorage.removeItem('assistantChats'); if(account) api("logout", account.token, {}).catch(() => { }); clearTimeout(idle.current); setConversation(false); setBanner(''); sessionStorage.removeItem('pending'); recognition.current?.abort(); recognition.current = null; listen(false); setManual(false); window.speechSynthesis?.cancel(); sessionStorage.removeItem('account'); sessionStorage.removeItem('itineraries'); setAccount(null); setTrips([]); setCode(''); setRole(''); setPlan(null); setCmd(''); status(''); receipts.current.clear(); previousAlerts.current = null; }
     useEffect(
         () => { localStorage.removeItem('trips'); fetch('/api/config').then(r => r.json()).then(setConfig).catch(() => { }); navigator.serviceWorker?.register('/sw.js'); const tick = setInterval(() => setNow(Date.now()), 10000); return () => clearInterval(tick); },
         []
     );
+    useEffect(() => { setActiveTab('calendar'); }, [role]);
+    useEffect(() => {
+        if(account && !window.SpeechRecognition)
+            setManual(true);
+    }, [account]);
     useEffect(() => { document.documentElement.lang = lang; }, [lang]);
     useEffect(
         () => {
@@ -259,7 +313,7 @@ function App() {
                 return false;
             setTrips(old => old.some(t => t.code === updated.code) ? old.map(t => t.code === updated.code ? updated : t) : [...old, updated]);
             setCode(updated.code);
-            const acknowledgements = {create:'Trip created.', assign:'Guide assigned.', status:'Trip status updated.', announce:'Announcement sent.', delay:'Schedule updated.', approve:'Itinerary saved.', feedback:'Feedback saved.', attendance:'Attendance saved.', coordination:'Comparison saved.', resolve:'Help request resolved.'};
+            const acknowledgements = {create_batch:'New batch trip created.', create:'Trip created.', assign:'Guide assigned.', status:'Trip status updated.', announce:'Announcement sent.', delay:'Schedule updated.', approve:'Itinerary saved.', feedback:'Feedback saved.', attendance:'Attendance saved.', coordination:'Comparison saved.', resolve:'Help request resolved.'};
             if(acknowledgements[op]) speak(acknowledgements[op]);
             return true;
         }
@@ -445,7 +499,7 @@ function App() {
             return;
         await sendHelp(navigator.geolocation && confirm('Share your location only with your guide?'));
     }
-    async function sendHelp(shareLocation = false) {
+    async function sendHelp(shareLocation = false, detail = 'Please help me rejoin the group.', shareAgency = false) {
         let location;
         if(shareLocation && navigator.geolocation) {
             try {
@@ -454,8 +508,11 @@ function App() {
             }
             catch { }
         }
-        if(await act('help', 'Please help me rejoin the group.', { location }) === true)
-            await speak('Help request sent to your guide.');
+        if(activeThread.current !== thread) return;
+        const sent = await act('help', detail, { location, shareAgency });
+        if(sent === 'queued') return speak('Your request is saved on this device for delivery when connected.');
+        if(sent === true)
+            await speak('Help request sent to your guide' + (shareAgency ? ' and agency' : '') + (location ? ' with your location.' : ' without device location.'));
     }
     function conversationTurn(source, to) {
         const renew = () => { clearTimeout(idle.current); idle.current = setTimeout(() => { setConversation(false); act('conversation', 'end'); }, 300000); };
@@ -534,6 +591,14 @@ function App() {
             status(words[7]);
     }
     async function approve() {
+        if(plan.destination) {
+            const dates = plan.items.map(item => localDateTime(item.at).slice(0,10)).sort();
+            if(await act('batch_proposal', plan.destination, {items:plan.items,start:dates[0],end:dates[dates.length-1]}) === true) {
+                setPlan(null);
+                await speak('Your approved batch plan is ready for the agency to create the trip.');
+            }
+            return;
+        }
         const result = await act(plan.delay ? 'delay' : 'approve', plan.delay || 'Approve itinerary', { items: plan.items }); if(result) {
             setPlan(null);
             setCmd('');
@@ -544,24 +609,57 @@ function App() {
     const current = trip?.stops.find(s => s.status === 'Current');
     const [registrationKey, setRegistrationKey] = useState('');
     const voiceDraft = useRef(null), voiceBusy = useRef(false);
-    useEffect(() => { voiceDraft.current = null; }, [account?.token, trip?.code]);
+    useEffect(() => { voiceDraft.current = null; setPlan(null); }, [account?.token, trip?.code]);
     function reviewVoiceHelp() {
         voiceDraft.current = {confirm: () => sendHelp()};
         return speak('Send a private help request without your location? Activate Wisper and say confirm or cancel.');
     }
+    function reviewAssistance(detail) {
+        voiceDraft.current = {assistance:detail, confirm:() => sendHelp(false, detail, true)};
+        return speak('Send your message and trip contact details to your guide and agency? Say confirm, confirm with location, or cancel.');
+    }
     async function voiceTask(text) {
         text = text.trim();
-        if(!text) return;
+        if(!text || voiceBusy.current || activeThread.current !== thread) return;
+        remember('user', text);
         const session = account.token, selected = trip?.code;
         const valid = () => activeToken.current === session && document.querySelector('[data-assistant-trip]')?.dataset.assistantTrip === (selected || '');
+        const navigation = text.toLowerCase().replace(/[.!?]+$/, '').replace(/^(?:open|show|go to|switch to) (?:the )?/, '');
+        const tab = sidebarItems.find(([id,title]) => navigation === id || navigation === title.toLowerCase());
+        const view = navigation.match(/^(month|week|day)(?: view)?$/);
+        const dateCommand = navigation.match(/^(?:calendar (?:on |for )?)?(today|tomorrow|yesterday|\d{4}-\d{2}-\d{2})$/);
+        if(tab || view || dateCommand) {
+            voiceDraft.current = null;
+            setActiveTab(tab ? tab[0] : 'calendar');
+            if(view) setCalendarView(view[1]);
+            if(dateCommand) {
+                const value = dateCommand[1];
+                const day = value.includes('-') ? new Date(value+'T12:00:00') : new Date();
+                if(isNaN(day)) return speak('Which date should I show?');
+                day.setDate(day.getDate() + (value==='tomorrow' ? 1 : value==='yesterday' ? -1 : 0));
+                setCalendarCursor(day);
+            }
+            return speak(tab ? tab[1] : 'Showing '+navigation);
+        }
         const prior = voiceDraft.current;
+        if(prior?.assistance && /^(confirm with location|with location|share location)[.! ]*$/i.test(text)) {
+            voiceDraft.current = null;
+            return sendHelp(true, prior.assistance, true);
+        }
+        if(!prior?.confirm && plan && role === 'guide' && /^(confirm|approve|approve change|approve plan)[.! ]*$/i.test(text)) return approve();
         if(prior?.confirm && /^(yes|confirm|do it|okay|हाँ|हां|ਹਾਂ|ಹೌದು|हो|ஆம்|అవును|হ্যাঁ)[.! ]*$/iu.test(text.trim())) {
             voiceDraft.current = null;
             if(valid()) await prior.confirm();
             return;
         }
+        if(/^(end hands.free chat|stop listening|end chat)[.! ]*$/i.test(text)) {
+            setHandsFree(false);
+            voiceDraft.current = null;
+            return speak('Hands-free chat ended.');
+        }
         if(/^(cancel|stop|no|रद्द|नहीं|ਰੱਦ|ਨਹੀਂ|ರದ್ದು|ಬೇಡ|வேண்டாம்|వద్దు|না|नको)[.! ]*$/iu.test(text.trim())) {
             voiceDraft.current = null;
+            setPlan(null);
             return speak('Cancelled.');
         }
         if(/^(switch dashboard|switch role|sign out|log out)[.! ]*$/i.test(text)) {
@@ -572,6 +670,8 @@ function App() {
             voiceDraft.current = {confirm: () => { if(valid()) return sendHelp(true); }};
             return speak('Share your device location with your guide in a private help request? Say confirm or cancel.');
         }
+        if(role === 'tourist' && /medical (help|assistance)|not feel(?:ing)? (?:good|well)|feel(?:ing)? (?:sick|unwell)/i.test(text))
+            return reviewAssistance(text);
         if(voiceBusy.current) return;
         voiceBusy.current = true;
         voiceDraft.current = null;
@@ -585,6 +685,7 @@ function App() {
             for(const b of document.querySelectorAll('button')) {
                 if(b.closest('form') || b.closest('header') || b.dataset.voiceIgnore !== undefined || b.disabled) continue;
                 const label = b.textContent.trim();
+                if(b.closest('.assistant-panel, .calendar-grid, .week-grid, .day-timeline')) continue;
                 if(!label || ['Speak','Stop','Review request','Copy'].includes(label)) continue;
                 const context = b.closest('article')?.querySelector('b, h2, small')?.textContent;
                 entries.push({label:context ? label + ' · ' + context : label, b});
@@ -604,8 +705,39 @@ function App() {
                 options:e.select ? [...e.select.options].map(o => o.textContent) : undefined}));
             if(trip && role !== 'agency') choices.push({id:'travel',label:'Plan itinerary, delay, translate or ask trip question'});
             if(!config.assistant && trip && role !== 'agency') return await request(text);
-            const r = await api('assistant', session, {text, choices, language:lang, today:localDateTime(Date.now()/1000).slice(0,10), draft:prior?.data});
+            const r = await api('assistant', session, {text, choices, code:selected, history:turns.slice(-12).map(t => ({...t,text:t.text.slice(0,2000)})), timezone:Intl.DateTimeFormat().resolvedOptions().timeZone, language:lang, today:localDateTime(Date.now()/1000).slice(0,10), draft:prior?.data});
             if(!valid()) return;
+            if(r.action === 'calendar') {
+                const values = Object.fromEntries(r.values.map(v => [v.field,v.value]));
+                if(values.date) {
+                    const day = new Date(values.date+'T12:00:00');
+                    if(isNaN(day) || localDateTime(day.getTime()/1000).slice(0,10)!==values.date)
+                        return speak('Which calendar date should I open?');
+                    setCalendarCursor(day);
+                }
+                if(['day','week','month'].includes(values.view)) setCalendarView(values.view);
+                setActiveTab('calendar');
+                return speak(r.reply);
+            }
+            if(r.action === 'assistance' && role === 'tourist') return await reviewAssistance(text);
+            if(['itinerary','batch'].includes(r.action) && role === 'guide' && trip) {
+                const batch = r.action === 'batch';
+                const destination = batch && r.values.find(v => v.field === 'destination')?.value.trim();
+                if(batch && !destination) return await speak('Where is the new batch going?');
+                const items = r.values.filter(v => v.field !== 'destination').map(({field, value}) => ({
+                    place:value.trim(), at:new Date(field).getTime()/1000, minutes:45,
+                    kind:'Sightseeing', instructions:'', local:field
+                }));
+                if(!items.length || items.some(item => !item.place || !Number.isFinite(item.at) ||
+                    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(item.local) ||
+                    localDateTime(item.at) !== item.local ||
+                    (!batch && trip.start && item.local.slice(0,10) < trip.start) ||
+                    (!batch && trip.end && item.local.slice(0,10) > trip.end)))
+                    return await speak(batch ? 'Which date should I use for the new batch?' : 'Which date during the assigned trip should I plan for?');
+                items.sort((a,b) => a.at-b.at);
+                setPlan({items, destination});
+                return await speak('Proposed for ' + (destination ? 'a new batch in ' + destination : trip.name) + '. ' + items.map(i => i.place + ', ' + date(i.at)).join('. ') + '. Say approve or cancel.');
+            }
             if(r.action === 'travel' && trip && role !== 'agency') {
                 voiceDraft.current = null;
                 return await request(text);
@@ -643,7 +775,11 @@ function App() {
             } else run = entry.b.classList.contains('help') ? () => sendHelp() : () => entry.b.click();
             const summary = entry.label + ' ' + (entry.inputs ? entry.inputs.map(x => x.name + ' ' + (values[x.name] ?? x.value)) : Object.values(values)).join(', ');
             voiceDraft.current = {data, confirm: () => { const control = entry.f || entry.edit || entry.select || entry.b;
-                if(valid() && control.isConnected && !control.disabled) run(); }};
+                if(valid() && control.isConnected && !control.disabled) {
+                    const section = control.closest('[data-section]');
+                    if(section) setActiveTab(section.dataset.section);
+                    run();
+                } }};
             await speak(summary + '. Tap the assistant and say confirm or cancel.');
         } catch(e) {
             if(valid()) {
@@ -720,7 +856,7 @@ function App() {
     }
     function wake() {
         if(voiceBusy.current) return;
-        window.speechSynthesis?.cancel();
+        stopPlayback();
         if(account) {
             mic(voiceTask);
         } else {
@@ -738,6 +874,76 @@ function App() {
         window.addEventListener('keydown', shortcut);
         return () => window.removeEventListener('keydown', shortcut);
     });
+    const sidebarItems = role === 'agency'
+        ? [['calendar','Calendar'],['trips','Trips & creation'],['guides','Guides & roster'],['alerts','Group & help alerts'],['metrics','Metrics & analytics']]
+        : role === 'guide'
+        ? [['calendar','Calendar'],['itinerary','Itinerary & planning'],['announcements','Announcements & alerts'],['alerts','Group & help inbox'],['translation','Two-way translation'],['metrics','Feedback & metrics']]
+        : role === 'tourist'
+        ? [['calendar','Calendar'],['itinerary','Itinerary & next stop'],['translation','Two-way translation'],['updates','Updates & reminders'],['help','Help & feedback']]
+        : [];
+    function calendarNode() {
+        const cursor = new Date(calendarCursor);
+        const scoped = role === 'agency' ? trips : trip ? [trip] : [];
+        const events = [];
+        const colors = {'Sightseeing':'#26745d', Meal:'#985311', Shopping:'#9c4981', Travel:'#3579a0',
+            'Meeting Point':'#6844ae', 'Free Time':'#527325', 'Help Alert':'#bd313d'};
+        for(const owner of scoped) {
+            const add = (item, status) => events.push({...item, owner, status});
+            for(const stop of owner.stops) {
+                const status = ['Cancelled','Completed','Planning'].includes(owner.status) ? owner.status :
+                    stop.end*1000 <= now ? 'Completed' : stop.at*1000 <= now ? 'Active' : 'Upcoming';
+                add(stop,status);
+            }
+            for(const batch of owner.batch_proposals || []) {
+                for(const stop of batch.items) add({...stop,place:batch.destination+' · '+stop.place},'Planning');
+            }
+            for(const alert of Object.values(owner.help_requests || (owner.my_help ? [owner.my_help] : []))) {
+                add({at:alert.opened,end:alert.opened,place:'Help · '+alert.status,kind:'Help Alert'}, alert.status==='Open'?'Active':'Completed');
+            }
+        }
+        events.sort((a,b)=>a.at-b.at);
+        const move = step => {
+            const d = new Date(cursor);
+            if(calendarView==='month') d.setMonth(d.getMonth()+step,1);
+            else d.setDate(d.getDate()+step*(calendarView==='week'?7:1));
+            setCalendarCursor(d);
+        };
+        const month = calendarView==='month', week = calendarView==='week';
+        const start = new Date(cursor);
+        if(month) start.setDate(1);
+        if(month || week) start.setDate(start.getDate()-start.getDay());
+        start.setHours(0,0,0,0);
+        function dayCell(index) {
+            const d = new Date(start);
+            d.setDate(d.getDate()+index);
+            const tomorrow = new Date(d);
+            tomorrow.setDate(d.getDate()+1);
+            const dayKey = localDateTime(d.getTime()/1000).slice(0,10);
+            const dayEvents = events.filter(e=>e.at*1000<tomorrow && (e.end*1000>d || e.at*1000>=d));
+            const tripsToday = scoped.filter(t=>t.start<=dayKey && t.end>=dayKey);
+            const block = e => h('div',{key:[e.owner.code,e.id,e.at,e.place].join('/'),className:'time-block status-'+e.status},
+                h('strong',null,time(e.at)+(e.end>e.at?' – '+time(e.end)+' · '+Math.round((e.end-e.at)/60)+' min':'')),
+                h('div',null,e.place),h('small',{style:{color:colors[e.kind]}},[e.kind,e.status,e.owner.name].filter(Boolean).join(' · ')));
+            return h('section',{key:index,className:'calendar-cell'},
+                button(d.toLocaleDateString(dateLocale,month?{day:'numeric'}:{weekday:'short',month:'short',day:'numeric'}),()=>{setCalendarCursor(d);setCalendarView('day');},{'data-voice-ignore':''}),
+                ...tripsToday.map(t=>h('div',{key:t.code,className:'trip-block status-'+t.status},[t.name,t.guide,t.status].join(' · '))),
+                ...(week ? Array.from({length:24},(_,hour)=>h('div',{key:hour,className:'hour-slot'},h('small',null,String(hour).padStart(2,'0')+':00'),
+                    ...dayEvents.filter(e=>new Date(Math.max(e.at*1000,d.getTime())).getHours()===hour).map(block))) : dayEvents.map(block)),
+                !month && !week && !dayEvents.length && h('p',null,'No scheduled stops.'));
+        }
+        return h(React.Fragment,null,h('div',{className:'calendar-header'},
+            h('h2',null,cursor.toLocaleDateString(dateLocale,{month:'long',year:'numeric'})),
+            h('div',{className:'calendar-nav'},button('Previous',()=>move(-1)),button('Today',()=>setCalendarCursor(new Date())),button('Next',()=>move(1))),
+            h('input',{type:'date','aria-label':'Calendar date',value:localDateTime(cursor.getTime()/1000).slice(0,10),onChange:e=>{if(e.target.value)setCalendarCursor(new Date(e.target.value+'T12:00:00'));}}),
+            h('div',{className:'calendar-view-switch'},...['month','week','day'].map(v=>button(v,()=>setCalendarView(v),{key:v,className:v===calendarView?'active':''})))),
+            h('div',{className:month?'calendar-grid':week?'week-grid':'day-timeline'},
+                month && ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(v=>h('strong',{key:v,className:'day-header'},v)),
+                ...Array.from({length:month?42:week?7:1},(_,i)=>dayCell(i))));
+    }
+    function panel(id, render) {
+        if (!sidebarItems.some(([tab]) => tab === id)) return null;
+        return h('section', {className:'section-card', hidden:activeTab !== id, 'data-section':id}, render());
+    }
     const cards = !role && h('div', { className: 'roles' },
         ...Object.entries(roles).map(([id, [roleTitle, description]]) => button(
             h(React.Fragment, null, h('b', null, label(roleTitle) + ' ↗'), label(description)),
@@ -831,7 +1037,6 @@ function App() {
                 h('input', { type: 'time', value: dayStart, onChange: e => setDayStart(e.target.value || '09:00') })
             )
         ),
-        plan && h(Draft, { plan, setPlan, approve }),
         h('details', null,
             h('summary', null, label('Two-way translation')),
             conversation ? h('div', null,
@@ -846,31 +1051,37 @@ function App() {
                 () => { setConversation(true); act('conversation', 'start', { languages: lang + ' / ' + target }); idle.current = setTimeout(() => setConversation(false), 300000); }
             ),
             selectLanguage(target, label('Translate into'), setTarget),
-            button(label('Translate and listen'), translate),
+            h('input',{value:cmd,onChange:e=>setCmd(e.target.value),'aria-label':'Text to translate'}),
+            button(label('Translate and listen'), () => translate()),
             button(label('Switch speakers'), () => { changeLang(target); setTarget(lang); setCmd(''); }),
             h('p', null, label('Offline phrasebook (simulated)')),
             ...words.slice(0, 4).map(p => button(p, () => setCmd(p), { key: p }))
         )
     );
     const staff = trip && role !== 'tourist' && h('section', null,
+        ...(trip.batch_proposals || []).map(batch => h('article', {key:batch.id},
+            h('b', null, 'New batch · ' + batch.destination),
+            ...batch.items.map(stop => h('p', {key:stop.id}, date(stop.at) + ' · ' + stop.place)),
+            role === 'agency' && button('Create trip for ' + batch.destination, () => act('create_batch', batch.id)))),
         h('h2', null, label('Group status')),
         h('p', null, trip.members.join(', ') || label('No travellers yet')),
         ...Object.entries(trip.help_requests || {}).sort((a, b) => a[1].status.localeCompare(b[1].status)).map(([id, r]) => h('article', { key: id },
             h('b', null, r.name + ' · ' + label(r.status)),
             h('p', null, date(r.opened)),
+            r.detail && h('p', null, r.detail),
             r.phone && h('a', { href: 'tel:' + r.phone.replace(/[^+0-9]/g, '') }, label('Call traveller')),
             r.location && h('a', { href: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(r.location.join(',')), target: '_blank', rel: 'noreferrer' },
                 label('View shared location')
             ),
-            r.status === 'Open' && button(label('Mark resolved'), () => act('resolve', id))
+            role === 'guide' && r.status === 'Open' && button(label('Mark resolved'), () => act('resolve', id))
         )),
         ...Object.entries(trip.receipts || {}).map(([name, value]) => h('article', { key: name }, (value.name || name) + ' received · ' + (value.message || value)))
     );
     return h(React.Fragment, null,
-        h('header', null, h('strong', null, 'Wisper'), role ? button(label('Switch dashboard'), leave) : label('Group travel')),
-        h('h1', null, label(roles[role]?.[0] || 'Travel together.')),
+        !account && h('header', null, h('strong', null, 'Wisper'), role ? button(label('Switch dashboard'), leave) : label('Group travel')),
+        !account && h('h1', null, label(roles[role]?.[0] || 'Travel together.')),
         !role && h('p', null, label('Tap the microphone and choose a role by saying agency, guide, or tourist.')),
-        button(listening ? 'Stop listening' : label('Talk to Wisper') + ' · ' + shortcutLabel, wake,
+        !account && button(listening ? 'Stop listening' : label('Talk to Wisper') + ' · ' + shortcutLabel, wake,
             {className:'mic', 'aria-pressed':listening, 'aria-keyshortcuts':'Control+Alt+W',
                 'data-assistant-trip':trip?.code || '', 'data-voice-ignore':''}),
         role && !account && h('p', null, label('Tap the microphone for each answer. Say your access code or say register. For a mixed-case key, say spell and use capital, dash, or underscore.')),
@@ -878,28 +1089,49 @@ function App() {
         entry,
         banner && h('aside', { className: 'banner' }, banner),
         h('div', { role: 'status', 'aria-live': 'polite' }, message),
-        account && h(React.Fragment, null,
-            offline && h('p', null, label('Offline · saved itinerary')),
-            selectLanguage(lang, label('Your language'), changeLang),
-            button(label(manual ? 'Hide typed requests' : 'Use typed requests'), () => setManual(!manual),
-                {'aria-expanded':manual, 'data-voice-ignore':''}),
-            manual && h('form', {'data-voice-ignore':'', onSubmit: e => { e.preventDefault(); voiceTask(cmd); }},
-            h('input', {value:cmd, onChange:e => setCmd(e.target.value), 'aria-label':'Voice request',
-                placeholder:label('Type a request'), required:true, maxLength:2000}),
-            h('button', null, label('Send typed request'))),
-            agency,
-            trip && h('section', null,
-                h('h2', null, trip.name),
-                h('p', null, [trip.destination, label(trip.status), [dateOnly(trip.start), dateOnly(trip.end)].filter(Boolean).join(' – ')].filter(Boolean).join(' · ')),
-                h('p', null, label('Guide') + ' · ' + trip.guide),
-                role !== 'tourist' && h('p', null,
+        account && manual && h('form', {'data-voice-ignore':'', onSubmit:e=>{e.preventDefault();voiceTask(cmd);setCmd('');}},
+            h('input',{value:cmd,onChange:e=>setCmd(e.target.value),'aria-label':'Voice request',placeholder:label('Type a request'),required:true,maxLength:2000}),
+            h('button',{type:'submit',className:'btn-primary'},label('Send typed request'))),
+        account && h('div',{className:'app-layout','data-assistant-trip':trip?.code || ''},
+            h('aside',{className:'sidebar'},
+                h('div',{className:'sidebar-brand'},h('strong',null,'Wisper'),h('small',null,role)),
+                h('nav',{className:'sidebar-nav'},...sidebarItems.map(([id,title])=>h('button',{key:id,type:'button',className:'sidebar-item'+(activeTab===id?' active':''),onClick:()=>setActiveTab(id)},
+                    h('span',{className:'icon'},id==='calendar'?'◫':id==='trips'||id==='itinerary'?'▤':id==='guides'?'◎':id==='alerts'?'!':id==='metrics'?'▥':id==='translation'?'文':'◇'),
+                    h('span',null,title)))),
+                h('div',{className:'sidebar-user'},
+                    h('div',{className:'avatar'},role[0].toUpperCase()),
+                    h('div',{className:'info'},h('div',null,roles[role][0]),h('small',null,offline?'Offline':'Connected')),
+                    h('button',{type:'button','aria-label':'Switch dashboard',onClick:leave},'×'))),
+            h('div',{className:'main-area'},
+                h('header',{className:'topbar'},
+                    h('div',{className:'page-title'},sidebarItems.find(x=>x[0]===activeTab)?.[1]||'Calendar'),
+                    selectLanguage(lang,label('Your language'),changeLang),
+                    trip&&h('select',{'aria-label':'Active trip',value:trip.code,onChange:e=>setCode(e.target.value)},...trips.map(t=>h('option',{key:t.code,value:t.code},t.name))),
+                    h('button',{type:'button',className:'mic-btn','aria-label':'Talk to Wisper','aria-pressed':listening,onClick:wake},listening?'■':'●'),
+                    h('button',{type:'button',onClick:()=>setManual(!manual)},label(manual?'Hide typed requests':'Use typed requests'))),
+                h('main',{className:'content'},
+                    activeTab==='calendar'&&calendarNode(),
+                    panel('trips', () => h(React.Fragment,null,
+                        agency, trip && h(React.Fragment,null,role !== 'tourist' && h('p', null,
                     label('Tourist code') + ' · ' + trip.code,
                     button(
                         label('Copy'),
                         () => navigator.clipboard.writeText(trip.code).then(() => status('Code copied')).catch(() => status(trip.code))
                     )
-                ),
-                role === 'agency' && h('details', null,
+                ),role === 'agency' && h('details', null,
+                    h('summary', null, label('Trip management')),
+                    ...['Planning', 'Active', 'Completed', 'Cancelled'].map(v => button(v, () => act('status', v), { key: v })),
+                    h('h3', null, label('Changes')),
+                    ...trip.history.slice(-8).reverse().map((v, i) => h('article', { key: i }, date(v.at) + ' · ' + v.action + ' · ' + v.description)),
+                    h('h3', null, label('Trip measures')),
+                    Object.entries(trip.metrics).map(([label, v]) => h('article', { key: label }, label + ' · ' + v)),
+                    button(
+                        'Download trip export',
+                        () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(trip, null, 2)], { type: 'application/json' })); a.download = trip.code + '.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
+                    )
+                )))),
+                    panel('guides', () => h(React.Fragment,null,
+                        trip && h(React.Fragment,null,role === 'agency' && h('details', null,
                     h('summary', null, label('Guide access and assignment')),
                     h('p', null, label('Guide code') + ' · ' + trip.guide_code),
                     form(
@@ -907,9 +1139,9 @@ function App() {
                         label('Assign guide'),
                         f => act('assign', f.guide, f)
                     )
-                ),
-                voice,
-                current && h('article', null,
+                ), ...guides.map(name=>h('article',{key:name},name+' · '+trips.filter(t=>t.guide===name).map(tripLabel).join(', ')))))),
+                    panel('itinerary', () => h(React.Fragment,null,
+                        trip && h(React.Fragment,null,plan && h(Draft,{plan,setPlan,approve}),current && h('article', null,
                     h('small', null, label('Current activity')),
                     h('h2', null, current.place),
                     current.instructions
@@ -918,17 +1150,13 @@ function App() {
                 next && h('a', { href: 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(next.place + ' ' + trip.destination), target: '_blank', rel: 'noreferrer' },
                     label('Directions')
                 ),
-                h('p', null, next ? next.place + ' · ' + date(next.at) : words[8]),
-                role === 'guide' && h('section', null,
+                h('p', null, next ? next.place + ' · ' + date(next.at) : words[8]),role === 'guide' && h('section', null,
                     h('h2', null, label('Add a scheduled stop')),
                     form(
                         [field('place', label('Meeting point')), field('at', label('Time'), 'datetime-local')],
                         label('Review stop'),
                         f => setPlan({ items: [{ place: f.place, at: new Date(f.at).getTime() / 1000, minutes: 45, instructions: '' }] })
-                    ),
-                    form([field('message', label('Group announcement'))], label('Send announcement'), f => act('announce', f.message))
-                ),
-                h('h2', null, label('Itinerary')),
+                    )),h('h2', null, label('Itinerary')),
                 ...trip.stops.map(s => h('article', { key: s.id },
                     h('small', null,
                         date(s.at) + ' – ' + time(s.end) + ' · ' + label(s.status)
@@ -939,13 +1167,21 @@ function App() {
                         h('summary', null, label('Log attendance')),
                         ...['on time', 'late', 'missed'].map(v => button(label(v), () => act('attendance', v, { stop: s.id }), { key: v }))
                     )
-                )),
-                h('p', null, label('Planning estimates (simulated) · 45-minute visit, 30-minute transit, visiting hours 08:00–18:00.')),
-                h('h2', null, label('Group updates')),
-                ...trip.alerts.slice(-5).reverse().map((a, i) => h('article', { key: i }, label(localizedAlert(a, lang)))),
-                staff,
-                role === 'tourist' && trip.my_help && h('article', null,
+                ))))),
+                    panel('announcements', () => h(React.Fragment,null,
+                        form([field('message',label('Group announcement'))],label('Send announcement'),f=>act('announce',f.message)),trip && h('h2', null, label('Group updates')),
+                ...(trip?.alerts || []).slice(-5).reverse().map((a, i) => h('article', { key: i }, label(localizedAlert(a, lang)))))),
+                    panel('alerts', () => h(React.Fragment,null,
+                        staff)),
+                    panel('translation', () => h(React.Fragment,null,
+                        voice)),
+                    panel('updates', () => h(React.Fragment,null,
+                        trip && h(React.Fragment,null,h('h2', null, label('Group updates')),
+                ...trip.alerts.slice(-5).reverse().map((a, i) => h('article', { key: i }, label(localizedAlert(a, lang)))),...(trip.reminders || []).map(r=>h('article',{key:r.id},date(r.at)+' · '+r.place))))),
+                    panel('help', () => h(React.Fragment,null,
+                        trip && h(React.Fragment,null,button(label('Help'),help,{className:'help'}),role === 'tourist' && trip.my_help && h('article', null,
                     label('Your help request') + ' · ' + label(trip.my_help.status),
+                    h('p', null, [trip.my_help.detail, date(trip.my_help.opened)].filter(Boolean).join(' · ')),
                     trip.my_help.location && button(label('Revoke location sharing'), () => act('revoke', 'remove location'))
                 ),
                 role !== 'agency' && h('details', null,
@@ -958,24 +1194,23 @@ function App() {
                         'Save comparison',
                         f => act('coordination', 'minutes', f)
                     )
-                ),
-                role === 'agency' && h('details', null,
-                    h('summary', null, label('Trip management')),
-                    ...['Planning', 'Active', 'Completed', 'Cancelled'].map(v => button(v, () => act('status', v), { key: v })),
-                    h('h3', null, label('Changes')),
-                    ...trip.history.slice(-8).reverse().map((v, i) => h('article', { key: i }, date(v.at) + ' · ' + v.action + ' · ' + v.description)),
-                    h('h3', null, label('Trip measures')),
-                    Object.entries(trip.metrics).map(([label, v]) => h('article', { key: label }, label + ' · ' + v)),
-                    button(
-                        'Download trip export',
-                        () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(trip, null, 2)], { type: 'application/json' })); a.download = trip.code + '.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }
-                    )
-                ),
-                h('p', null,
+                ),h('p', null,
                     'Guide contact · ',
                     h('a', { href: 'tel:' + trip.contact.replace(/[^+0-9]/g, '') }, trip.contact)
-                ),
-                role !== 'agency' && (config.push ? button(
+                )))),
+                    panel('metrics', () => h(React.Fragment,null,
+                        trip && h(React.Fragment,null,...Object.entries(trip.metrics||{}).map(([name,value])=>h('article',{key:name},name+' · '+value)),role !== 'agency' && h('details', null,
+                    h('summary', null, label('Trip feedback')),
+                    h('p', null, label('Was Wisper helpful on this trip?')),
+                    button(label('Yes'), () => act('feedback', 'positive')),
+                    button(label('No'), () => act('feedback', 'negative')),
+                    role === 'guide' && form(
+                        [field('before', 'Coordination minutes before', 'number'), field('after', 'Coordination minutes now', 'number')],
+                        'Save comparison',
+                        f => act('coordination', 'minutes', f)
+                    )
+                )))),
+                    trip && role !== 'agency' && (config.push ? button(
                     label(trip.notifications_enabled ? 'Background notifications enabled' : 'Enable background notifications'),
                     async () => {
                         try {
@@ -987,10 +1222,15 @@ function App() {
                             status(e.message);
                         }
                     }
-                ) : h('p', null, label('Background notifications are not configured.'))),
-                role === 'tourist' && button(label('Help'), help, { className: 'help' })
+                ) : h('p', null, label('Background notifications are not configured.'))))),
+            h('aside',{className:'assistant-panel','aria-label':'Trip assistant'},
+                h('div',{className:'assistant-header'},h('h3',null,'Trip assistant'),h('span',{className:'dot-live'})),
+                h('div',{className:'chat-messages',role:'log',ref:chatLog},
+                    turns.length?turns.map((turn,i)=>h('div',{key:i,className:'chat-msg '+turn.role},h('span',{className:'msg-label'},turn.role==='user'?'You':'Wisper'),turn.text)):
+                    h('div',{className:'chat-msg assistant'},h('span',{className:'msg-label'},'Wisper'),'Ask about your trip or tell Wisper what you need.')),
+                h('div',{className:'chat-actions'},h('button',{type:'button',className:listening?'active':'',onClick:wake},listening?'Stop':'Talk'),h('button',{type:'button',className:handsFree?'active':'',onClick:()=>{setHandsFree(!handsFree);stopPlayback();if(handsFree)recognition.current?.abort();else if(!recognition.current)mic(voiceTask);}},handsFree?'End hands-free':'Hands-free')),
+                h('form',{className:'chat-input','data-voice-ignore':'',onSubmit:e=>{e.preventDefault();voiceTask(cmd);setCmd('');}},h('input',{value:cmd,onChange:e=>setCmd(e.target.value),placeholder:'Ask Wisper...',maxLength:2000}),h('button',{type:'submit','aria-label':'Send request'},'›'))),
             )
-        )
     );
 }
 ReactDOM.createRoot(document.querySelector('#root')).render(h(App));

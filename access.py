@@ -47,11 +47,15 @@ def visible(t, u):
             del r["recipients"]
             r.pop("pushed",None)
         return data
+    data["batch_proposals"] = t.get("batch_proposals", [])
     data.update(members=t["members"],history=t["history"],receipts=t["receipts"],metrics=metrics(t))
     if u["role"] == "guide":
         data["notifications_enabled"] = bool(t.get("guide_subscription"))
         data["help_requests"] = t["help_requests"]
     else:
+        shared = {uid: req for uid, req in t["help_requests"].items() if req.get("share_agency")}
+        if shared:
+            data["help_requests"] = shared
         data["guide_code"] = t["guide_code"]
     return data
 
