@@ -263,9 +263,17 @@ class Workflows(unittest.TestCase):
 
     def test_shell(self):
         import re
-        html=self.client.get("/").text
-        for file in re.findall(r'(?:src|href)="(/[^"]+)"',html):
-            self.assertEqual(self.client.get(file).status_code,200,file)
+        # "/" is the landing page; the app lives at "/app". Both must load, and
+        # every local asset each references must return 200.
+        landing=self.client.get("/")
+        self.assertEqual(landing.status_code,200)
+        self.assertIn("Less coordinating",landing.text)   # the welcome/landing page
+        app=self.client.get("/app")
+        self.assertEqual(app.status_code,200)
+        self.assertIn('id="root"',app.text)               # the React app shell
+        for page in (landing.text,app.text):
+            for file in re.findall(r'(?:src|href)="(/[^"]+)"',page):
+                self.assertEqual(self.client.get(file).status_code,200,file)
 
     def test_agent_trip_creation_names_codes_and_planning(self):
         agency=self.login("agency","alpha")
